@@ -25,7 +25,7 @@ The implementation follows a strict order where each module is built with tests 
     - Create Chart dataclass with metadata, phrases, timing parameters, and beat_to_ms method
     - _Requirements: 1.1, 1.2, 1.7-1.11_
   
-  - [ ] 2.2 Implement UltraStar parser in chart/ultrastar.py
+  - [x] 2.2 Implement UltraStar parser in chart/ultrastar.py
     - Implement encoding detection: try #ENCODING header, then UTF-8, CP1252, CP1251
     - Parse BPM with comma normalization (replace ',' with '.')
     - Compute beat_ms = 60000 / (BPM × 4) accounting for implicit ×4 multiplier

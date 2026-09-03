@@ -1,0 +1,10 @@
+#TITLE:Test Song
+#ARTIST:Test Artist
+#BPM:120
+#GAP:0
+#MP3:test.mp3
+: 0 4 5 Hello
+: 4 4 7 World
+- 10
+: 10 8 5 Test
+E
