@@ -1,4 +1,4 @@
-﻿# Implementation Plan: Singer MVP Engine
+# Implementation Plan: Singer MVP Engine
 
 ## Overview
 
@@ -18,7 +18,7 @@ The implementation follows a strict order where each module is built with tests 
   - _Requirements: 25 (Technology Stack), 19 (Configuration Externalization)_
 
 - [ ] 2. Chart parsing module with UltraStar format support
-  - [ ] 2.1 Implement core data models in chart/model.py
+  - [x] 2.1 Implement core data models in chart/model.py
     - Create NoteType enum (NORMAL, GOLDEN, RAP, GOLDEN_RAP, FREESTYLE)
     - Create Note dataclass with all fields: type, start_beat, length_beats, pitch, text, computed fields (start_ms, end_ms, midi, is_scored, is_pitched, weight)
     - Create Phrase dataclass with notes list and time boundaries
