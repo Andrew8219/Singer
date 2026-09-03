@@ -1,4 +1,4 @@
-﻿[build-system]
+[build-system]
 requires = ["setuptools>=65.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
@@ -24,7 +24,7 @@ dev = [
     "hypothesis>=6.82.0",
 ]
 benchmark = [
-    "aubio>=0.4.9",  # optional; requires pkg-config + libaubio
+    "aubio>=0.4.9",
 ]
 
 [tool.pytest.ini_options]

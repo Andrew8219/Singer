@@ -1,0 +1,11 @@
+﻿# config/devices.yaml
+# Device calibration storage
+# Each entry is created by loopback calibration procedure
+
+devices: []
+
+# Example entry:
+# - name: "Microphone (USB Audio)"
+#   id: 3
+#   measured_latency_ms: 47.3
+#   calibrated_at: "2024-01-15T10:30:00Z"

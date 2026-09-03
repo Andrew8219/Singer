@@ -8,7 +8,7 @@ The implementation follows a strict order where each module is built with tests 
 
 ## Tasks
 
-- [ ] 1. Project scaffold and configuration infrastructure
+- [x] 1. Project scaffold and configuration infrastructure
   - Create project structure: singer/ with subpackages (chart/, audio/, pitch/, scoring/, storage/, ui/, config/)
   - Write pyproject.toml with dependencies: PySide6, sounddevice, soundfile, numpy, scipy, aubio, librosa, onnxruntime, pyyaml, pytest, hypothesis
   - Create config/default.yaml with all parameters from design (voicing, alignment, scoring weights, etc.)
