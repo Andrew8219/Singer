@@ -31,7 +31,7 @@ class UltraStarPrinter:
         lines.append(f"#BPM:{bpm_file_value:.2f}".replace('.', ','))  # Use comma as decimal separator
         
         if chart.gap_ms != 0:
-            lines.append(f"#GAP:{chart.gap_ms:.0f}")
+            lines.append(f"#GAP:{chart.gap_ms:.2f}")
         
         lines.append(f"#MP3:{chart.audio_file}")
         

@@ -47,7 +47,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Property 1: Round-trip serialization**
     - **Validates: Requirements 1.19**
   
-  - [ ] 2.4 Write property-based tests for chart module
+  - [x] 2.4 Write property-based tests for chart module
     - **Property 1**: parse(format(chart)) == chart for arbitrary charts
     - **Property 2**: beat_to_ms(ms_to_beat(x)) ≈ x within floating-point tolerance
     - **Property 3**: All note type symbols map to correct is_scored/is_pitched/weight

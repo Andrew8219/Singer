@@ -100,7 +100,7 @@ class Chart:
         if self.phrases is None:
             object.__setattr__(self, 'phrases', [])
         if self.beat_ms is None:
-            object.__setattr__(self, 'beat_ms', 60000.0 / (self.bpm * 4))
+            object.__setattr__(self, 'beat_ms', 60000.0 / self.bpm)
     
     def beat_to_ms(self, beat: int) -> float:
         """
