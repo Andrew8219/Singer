@@ -1,4 +1,4 @@
-﻿# config/default.yaml
+# config/default.yaml
 audio:
   sample_rate: 48000
   blocksize: 256
@@ -66,6 +66,18 @@ scoring:
     rhythm: 0.25
     duration: 0.15
     stability: 0.20
+
+models:
+  swiftf0_onnx:
+    url: ""
+    filename: swiftf0.onnx
+  rmvpe_onnx:
+    url: ""
+    filename: rmvpe.onnx
+  cache_dir: ~/.cache/singer/models
+
+benchmark:
+  datasets_dir: ""
 
 storage:
   keep_audio: true

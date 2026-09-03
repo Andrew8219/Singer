@@ -27,6 +27,9 @@ benchmark = [
     "aubio>=0.4.9",
 ]
 
+[tool.setuptools]
+packages = ["singer"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
