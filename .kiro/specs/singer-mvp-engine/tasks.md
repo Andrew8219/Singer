@@ -1,0 +1,537 @@
+﻿# Implementation Plan: Singer MVP Engine
+
+## Overview
+
+Singer is a desktop application for real-time vocal performance evaluation. This plan implements a complete karaoke scoring system with multi-dimensional feedback (pitch accuracy, rhythm, duration, stability). All processing occurs locally using Python 3.11+, PySide6 for UI, and various audio/DSP libraries.
+
+The implementation follows a strict order where each module is built with tests before proceeding to dependent modules. Critical checkpoints ensure synchronization accuracy before proceeding to real-time components.
+
+## Tasks
+
+- [ ] 1. Project scaffold and configuration infrastructure
+  - Create project structure: singer/ with subpackages (chart/, audio/, pitch/, scoring/, storage/, ui/, config/)
+  - Write pyproject.toml with dependencies: PySide6, sounddevice, soundfile, numpy, scipy, aubio, librosa, onnxruntime, pyyaml, pytest, hypothesis
+  - Create config/default.yaml with all parameters from design (voicing, alignment, scoring weights, etc.)
+  - Create config/devices.yaml template for device calibration storage
+  - Set up pytest configuration with property-based test markers
+  - Create .gitignore for __pycache__, *.pyc, .pytest_cache, venv/, *.npz traces
+  - _Requirements: 25 (Technology Stack), 19 (Configuration Externalization)_
+
+- [ ] 2. Chart parsing module with UltraStar format support
+  - [ ] 2.1 Implement core data models in chart/model.py
+    - Create NoteType enum (NORMAL, GOLDEN, RAP, GOLDEN_RAP, FREESTYLE)
+    - Create Note dataclass with all fields: type, start_beat, length_beats, pitch, text, computed fields (start_ms, end_ms, midi, is_scored, is_pitched, weight)
+    - Create Phrase dataclass with notes list and time boundaries
+    - Create Chart dataclass with metadata, phrases, timing parameters, and beat_to_ms method
+    - _Requirements: 1.1, 1.2, 1.7-1.11_
+  
+  - [ ] 2.2 Implement UltraStar parser in chart/ultrastar.py
+    - Implement encoding detection: try #ENCODING header, then UTF-8, CP1252, CP1251
+    - Parse BPM with comma normalization (replace ',' with '.')
+    - Compute beat_ms = 60000 / (BPM × 4) accounting for implicit ×4 multiplier
+    - Parse note lines: extract type, start_beat, length_beats, pitch (preserve text with spaces)
+    - Convert pitch to MIDI: midi = pitch + 60
+    - Convert beats to milliseconds using GAP and beat_ms
+    - Handle all note types with correct flags: is_scored, is_pitched, weight
+    - Detect and reject #RELATIVE:YES with RelativeModeUnsupported exception
+    - Log warnings for P2/P3 player markers and ignore those notes
+    - Parse all optional headers: #VIDEO, #COVER, #LANGUAGE, #YEAR, etc.
+    - When #START or #END headers are present, store them as playback region boundaries without shifting note timings (Req 1.20)
+    - When more than one #BPM header is present, log a warning naming the unsupported feature and use the first #BPM value (Req 1.21)
+    - Compute chart content hash for deduplication
+    - _Requirements: 1.1-1.22_
+  
+  - [ ]* 2.3 Implement UltraStar pretty printer in chart/printer.py
+    - Format Chart back to valid .txt format
+    - Preserve all headers and note formatting
+    - **Property 1: Round-trip serialization**
+    - **Validates: Requirements 1.19**
+  
+  - [ ] 2.4 Write property-based tests for chart module
+    - **Property 1**: parse(format(chart)) == chart for arbitrary charts
+    - **Property 2**: beat_to_ms(ms_to_beat(x)) ≈ x within floating-point tolerance
+    - **Property 3**: All note type symbols map to correct is_scored/is_pitched/weight
+    - Generate test data: random BPM (60-300), GAP (0-10000), note types, special characters in text
+    - Test encoding detection with files in UTF-8, CP1252, CP1251
+    - Test #RELATIVE:YES rejection
+    - Test edge cases: empty text, multi-space syllables, missing optional headers
+    - Validate against ≥50 real UltraStar charts from community
+    - _Requirements: 1.1-1.19_
+
+- [ ] 3. Chart visualizer without microphone (CHECKPOINT)
+  - [ ] 3.1 Implement audio player in audio/player.py
+    - Create AudioPlayer class with soundfile loading and sounddevice output
+    - Implement unified song_time timeline (position_ms property as master clock)
+    - Support play/pause/stop with position seeking
+    - Handle audio resampling if file sample rate ≠ device sample rate
+    - _Requirements: 2.1, 2.4, 3.10_
+  
+  - [ ] 3.2 Implement piano roll widget in ui/pianoroll.py
+    - Create custom QWidget with paintEvent override
+    - Render horizontal time axis (4-second window, current position at 1/3 width)
+    - Render reference notes as rectangles positioned by MIDI pitch
+    - Draw vertical cursor synchronized to song_time
+    - Highlight current syllable text
+    - Update at 60 Hz via QTimer
+    - _Requirements: 2.1-2.4_
+  
+  - [ ] 3.3 Create main window in ui/main_window.py
+    - File menu: Open Chart, Open Audio
+    - Load chart using UltraStar parser
+    - Load audio using AudioPlayer
+    - Embed PianoRoll widget
+    - Playback controls: play, pause, stop, seek
+    - _Requirements: 2.1-2.4_
+  
+  - [ ] 3.4 Verify synchronization accuracy
+    - Visual test: notes align with audio events within 50ms human perception threshold
+    - Test with multiple songs of varying BPM and GAP values
+    - Fix any timing drift or offset issues NOW (before microphone complexity)
+    - Document synchronization validation in test report
+    - **CRITICAL: Do not proceed until synchronization is perfect on sight and hearing**
+    - _Requirements: 2.4_
+
+- [ ] 4. Checkpoint - Ensure synchronization is verified, ask user to confirm
+
+- [ ] 5. Audio input capture with ring buffer
+  - [ ] 5.1 Implement lock-free ring buffer in audio/ringbuffer.py
+    - Pre-allocate numpy buffer (capacity ≥ 2 seconds at sample rate)
+    - Implement lock-free write (audio callback thread)
+    - Implement non-blocking read (worker thread)
+    - Track available samples with atomic counter
+    - **Zero memory allocation in write path**
+    - _Requirements: 3.1-3.10_
+  
+  - [ ] 5.2 Implement audio input stream in audio/input.py
+    - Create InputStream class with sounddevice configuration
+    - Configure: native device sample rate, blocksize=256, channels=1, dtype=float32, latency='low'
+    - Implement minimal audio callback: copy to ring buffer ONLY (no logging, no allocation, no locks except ring buffer)
+    - Create worker thread that reads from ring buffer
+    - Implement xrun detection and logging
+    - Handle blocksize escalation to 512 if xruns detected
+    - Worker thread resamples to 16kHz for pitch backends (not in callback)
+    - _Requirements: 3.1-3.9_
+  
+  - [ ] 5.3 Implement leakage detector in audio/calibration.py
+    - Generate 1-second test tone (440 Hz, -20 dB)
+    - Play tone through output while recording microphone
+    - Measure RMS level on input during playback
+    - Compare to leakage_threshold_db from config
+    - Display blocking warning if threshold exceeded: "Sound leakage detected. Use headphones or the system will score the original singer, not you."
+    - _Requirements: 4.1-4.4_
+  
+  - [ ]* 5.4 Write tests for audio input module
+    - Test ring buffer: write/read cycles, overflow handling, available counter
+    - Test worker thread reads without blocking
+    - Test xrun detection triggers blocksize change
+    - Simulate leakage detection threshold crossing
+    - **Property 4**: Verify song_time_ms monotonically increases after latency compensation
+    - _Requirements: 3.1-3.10, 4.1-4.4_
+
+- [ ] 6. Input latency calibration
+  - [ ] 6.1 Implement loopback calibration in audio/calibration.py
+    - Generate sequence of 20 short clicks (1000 Hz tone, 20ms duration)
+    - Play clicks with known timestamps (1-second spacing)
+    - Record microphone input throughout playback
+    - Detect clicks in recording using cross-correlation with template
+    - Compute delays: detected_time - sent_time for each click
+    - Calculate input_latency_ms = median(delays)
+    - Save to config/devices.yaml with device ID, timestamp
+    - Return CalibrationResult with p50, p99, std statistics
+    - _Requirements: 5.1-5.5_
+  
+  - [ ] 6.2 Add calibration dialog to UI
+    - Create calibration wizard in ui/main_window.py
+    - Prompt on first run or when device uncalibrated
+    - Instructions: "Place microphone near speaker or use loopback cable"
+    - Show progress during click sequence
+    - Display measured latency and save to config
+    - _Requirements: 5.1-5.5_
+  
+  - [ ]* 6.3 Write calibration tests
+    - Test click generation produces correct frequency and duration
+    - Test cross-correlation detects clicks at known positions
+    - Test median delay computation
+    - Document physical validation procedure in README: use external camera to measure screen response latency
+    - _Requirements: 5.1-5.5, 26.1-26.4_
+
+- [ ] 7. Pitch detection engine with unified backend interface
+  - [ ] 7.1 Define pitch backend protocol in pitch/base.py
+    - Create PitchFrame dataclass: song_time_ms, f0_hz, confidence, rms_db, voiced
+    - Create PitchBackend Protocol with properties: name, sample_rate, hop_ms, context_ms, realtime_capable
+    - Define methods: reset(), process(block, t0_ms) -> list[PitchFrame]
+    - _Requirements: 6.1-6.3_
+  
+  - [ ] 7.2 Implement Aubio backend in pitch/backend_aubio.py
+    - Initialize aubio.pitch with yinfft method, buffer_size and hop_size from config (pitch.aubio_buffer_size, pitch.aubio_hop_size)
+    - Set sample_rate, hop_ms, context_ms from config
+    - Implement process() to extract f0_hz, confidence, compute rms_db
+    - Mark realtime_capable=True
+    - _Requirements: 6.4_
+  
+  - [ ] 7.3 Implement voicing gate in pitch/postprocess.py
+    - Create VoicingGate class with adaptive noise floor (voicing.noise_floor_percentile over voicing.noise_floor_window_s from config)
+    - Mark frame invalid if: confidence < voicing.min_confidence, rms_db < noise_floor + voicing.min_snr_db, f0_hz outside [voicing.f0_min_hz, voicing.f0_max_hz]
+    - Skip first voicing.attack_skip_ms after onset
+    - Set voiced=False for invalid frames
+    - **Property 12**: Verify all threshold conditions correctly reject frames
+    - **Validates: Requirements 7.1-7.6**
+    - _Requirements: 7.1-7.6_
+  
+  - [ ] 7.4 Implement octave corrector in pitch/postprocess.py
+    - Detect frames where |midi[i] - median(midi[i-2:i+3])| ∈ [11.0, 13.0] semitones
+    - Verify deviation duration < 60ms
+    - Correct by ±12 semitones to minimize deviation
+    - Log correction count per backend for diagnostics
+    - **Property 6**: Verify smooth sequences remain unchanged, octave jumps are corrected
+    - **Validates: Requirements 8.1-8.4**
+    - _Requirements: 8.1-8.4_
+  
+  - [ ]* 7.5 Write pitch engine tests
+    - Test PitchBackend protocol compliance for Aubio
+    - Test voicing gate at threshold boundaries (confidence, SNR, f0 range)
+    - Test octave correction on synthetic sequences with jumps
+    - Test attack skip period exclusion
+    - **Property 5**: Verify backend-agnostic postprocessing produces consistent PitchFrame structure
+    - **Property 6**: Verify octave correction preserves valid data
+    - **Property 12**: Verify voicing gate threshold consistency
+    - _Requirements: 6.1-6.10, 7.1-7.6, 8.1-8.4_
+
+- [ ] 8. Synthetic test data generation and pitch backend benchmarking
+  - [ ] 8.1 Implement synthetic audio generator in tests/fixtures/synth/
+    - Generate formant-synthesized tones at specified f0 (not pure sine waves)
+    - Generate sustained tones (80-800 Hz range)
+    - Generate linear and exponential frequency sweeps
+    - Generate vibrato signals (4-7 Hz rate, 20-150 cents extent)
+    - Generate glissandi between notes
+    - Add calibrated noise at SNR levels: 30, 20, 10, 5 dB
+    - Create SyntheticSinger class that generates audio from Chart with controllable imperfections
+    - _Requirements: 10.1-10.2, 24.1-24.15_
+  
+  - [ ] 8.2 Implement additional pitch backends
+    - Implement pYIN backend in pitch/backend_pyin.py using librosa.pyin (offline only, realtime_capable=False)
+    - Implement ONNX base class in pitch/backend_onnx.py with model download logic
+    - Implement SwiftF0 backend in pitch/backend_swiftf0.py with ONNX Runtime
+    - Implement RMVPE backend in pitch/backend_rmvpe.py with download from URL in config and only after explicit user confirmation (Req 6.6)
+    - _Requirements: 6.4-6.9_
+  
+  - [ ] 8.3 Implement pitch benchmark suite in pitch/benchmark.py
+    - Compute Raw Pitch Accuracy (RPA): fraction of voiced frames with <50 cent error
+    - Compute Raw Chroma Accuracy (RCA): frames with <50 cent error mod 1200 cents
+    - Compute Voicing Decision Error (VDE): voiced/unvoiced misclassification rate
+    - Compute octave error rate: frames with error ∈ [1100, 1300] cents
+    - Measure inference latency: p50 and p99 per frame (separate from context_ms)
+    - Test on synthetic data; additionally on public datasets (MIR-1K, MDB-stem-synth, PTDB-TUG) when present at the configured path (Req 10.9)
+    - Generate comparison tables and F0 trace plots
+    - Save results to benchmarks/<timestamp>/
+    - Backends that are not installed are marked as skipped in benchmark report; run does not abort
+    - _Requirements: 10.3-10.9_
+  
+  - [ ] 8.4 Select primary pitch backend based on benchmark results
+    - Review RPA, RCA, VDE, octave error rate, latency metrics
+    - Prioritize VDE (voicing decision) for karaoke use case
+    - Document selection rationale
+    - **ASK USER**: Present benchmark results and recommend backend
+    - _Requirements: 10.3-10.9_
+
+- [ ] 9. Checkpoint - Review pitch backend benchmark results with user
+
+- [ ] 10. Phrase-level octave normalization
+  - [ ] 10.1 Implement octave normalizer in scoring/transpose.py
+    - For each phrase, evaluate candidate offsets k ∈ {-24, -12, 0, +12, +24}
+    - Compute cost[k] = median(|midi_actual - (midi_expected + k)|) over phrase frames
+    - Select k_best = argmin(cost)
+    - Apply hysteresis: only change k if cost[k_new] < cost[k_prev] - hysteresis_semitones
+    - Record melodic_accuracy (after k) and absolute_offset (k value)
+    - **Do NOT normalize non-octave intervals** (e.g., +5, +7 semitones)
+    - **Property 8**: Verify selected offset minimizes error
+    - **Validates: Requirements 12.1-12.6**
+    - _Requirements: 12.1-12.6_
+  
+  - [ ]* 10.2 Write octave normalization tests
+    - Test with phrases sung at various octave shifts (-24, -12, +12, +24)
+    - Verify hysteresis prevents oscillation between adjacent phrases
+    - Verify non-octave transpositions (perfect fourth +5, perfect fifth +7) are NOT forgiven
+    - **Property 8**: Verify offset selection minimizes median error
+    - _Requirements: 12.1-12.6_
+
+- [ ] 11. Note alignment without global DTW
+  - [ ] 11.1 Implement note aligner in scoring/align.py
+    - For each note, define search window [t0 - tol_pre, t1 + tol_post]
+    - Collect all voiced frames in window
+    - Compute pitch error in cents for each frame relative to expected f0
+    - Count valid frames (error ≤ tolerance) within note span [t0, t1]
+    - Calculate occupancy = valid_frames_in_note_span / expected_frames
+    - Calculate coverage = voiced_frames_in_window / expected_frames
+    - Return NoteAlignment with frames, valid_frames, occupancy, coverage
+    - When coverage < alignment.missed_note_coverage from Config_Store, mark the note as missed (assign minimum scores for all dimensions, exclude pitch error from intonation statistics) per Req 11.6
+    - **NO global DTW** - respect absolute timeline
+    - Accept k_phrase as mandatory parameter; calling with octave_offset=0 by default is forbidden
+    - **Property 7**: Verify occupancy ≤ coverage and both ∈ [0.0, 1.0]
+    - **Validates: Requirements 11.1-11.5**
+    - _Requirements: 11.1-11.6_
+  
+  - [ ]* 11.2 Write alignment tests
+    - Test occupancy/coverage with no frames, partial coverage, full coverage, frames outside window
+    - Verify no global DTW is applied
+    - Test search window boundaries
+    - **Property 7**: Verify occupancy/coverage bounds and relationship
+    - _Requirements: 11.1-11.5_
+
+- [ ] 12. Multi-dimensional note scoring system
+  - [ ] 12.1 Implement vibrato detector in scoring/vibrato.py
+    - Detrend F0 by subtracting 150ms rolling median
+    - Compute power spectrum of residual in [4.0, 8.0] Hz range
+    - Detect vibrato if: peak prominence ≥ 0.6 × total energy, extent ∈ [20, 150] cents, ≥2 periods
+    - Extract vibrato component for subtraction before stability calculation
+    - Return VibratoResult with detected flag, rate_hz, extent_cents, component
+    - **Property 13**: Verify detection at threshold boundaries
+    - **Validates: Requirements 16.1-16.6**
+    - _Requirements: 16.1-16.6_
+  
+  - [ ] 12.2 Implement note scorer in scoring/note_score.py
+    - **Pitch score**: median_error via c50 curve from config: 100 / (1 + (E/scoring.pitch_c50_cents)²)
+    - Record signed_error for sharp/flat bias detection
+    - **Rhythm score**: 100 × occupancy^scoring.rhythm_gamma from config
+    - Set onset_error_ms=None for all notes (deferred post-MVP, Req 14.3; column stays nullable)
+    - **Duration score**: actual vs expected with dead zone ±scoring.duration_tolerance from config, penalty via scoring.duration_d50
+    - **Stability score**: std(detrended residual after vibrato removal) via s50 curve from config (scoring.stability_s50_cents)
+    - Set pitch_score=None for rap notes, stability_score=None for notes shorter than scoring.stability_min_note_ms from config
+    - Combine dimensions with weighted average from config (scoring.weights) and weight renormalization
+    - **Property 9**: Verify renormalization when dimensions are None
+    - **Validates: Requirements 13.1-18.5**
+    - _Requirements: 13.1-18.5_
+  
+  - [ ] 12.3 Implement score aggregator in scoring/aggregate.py
+    - Aggregate note scores to phrase scores using weighted mean
+    - Compute note weights: duration_ms × type_weight (golden_weight for GOLDEN/GOLDEN_RAP)
+    - Aggregate phrases to performance score
+    - Renormalize dimension weights when dimensions unavailable
+    - Never substitute 0 for None values
+    - Return PerformanceScore with all aggregates and details
+    - **Property 9**: Verify weight renormalization fairness
+    - **Property 15**: Verify golden note weights
+    - **Validates: Requirements 18.1-18.5**
+    - _Requirements: 18.1-18.5_
+  
+  - [ ]* 12.4 Write scoring module tests
+    - Test each dimension score function at reference points (0 cents → 100, 40 cents → 50, etc.)
+    - Test vibrato detection with synthetic signals at boundary conditions
+    - Test weight renormalization with various None patterns
+    - Test golden note weight multiplication
+    - **Property 9**: Weight renormalization fairness
+    - **Property 13**: Vibrato detection sensitivity
+    - **Property 15**: Golden note weights
+    - _Requirements: 13.1-18.5_
+
+- [ ] 13. Data persistence and trace storage
+  - [ ] 13.1 Implement SQLite schema in storage/db.py
+    - Create takes table: id, chart_hash, song_title, artist, started_at, backend, config_hash, engine_version, input_device, measured_latency_ms, aggregate scores, trace_path, audio_path
+    - Create note_scores table: take_id, note_index, note identity, dimension scores, metrics, vibrato info, diagnostics
+    - Create indices: chart_hash, started_at, total_score
+    - Implement insert/query methods
+    - _Requirements: 21.1-21.4_
+  
+  - [ ] 13.2 Implement trace file storage in storage/traces.py
+    - Save NPZ with arrays: f0_hz (float16), confidence (uint8), rms_db (float16), voiced (bool), timestamps_ms (float32)
+    - Include metadata: backend, hop_ms, sample_rate, chart_hash, config_hash
+    - Save raw mono WAV (16kHz float32) when storage.keep_audio=true
+    - Implement load methods for reprocessing
+    - **Property 10**: Verify round-trip preserves all values within precision
+    - **Validates: Requirements 20.1-20.4**
+    - _Requirements: 20.1-20.4_
+  
+  - [ ] 13.3 Implement config hash computation in config/store.py
+    - Hash all scoring parameters for provenance
+    - SHA256 of YAML dump, truncate to 16 chars
+    - Ensure identical configs produce identical hashes
+    - Ensure any parameter change produces different hash
+    - **Property 14**: Verify hash uniqueness for config variations
+    - **Validates: Requirements 20.3-20.4**
+    - _Requirements: 19.1-19.4, 20.3-20.4_
+  
+  - [ ]* 13.4 Write storage tests
+    - Test database insert/query operations
+    - Test trace file save/load with edge cases (f0=0, confidence extremes, rms=-∞)
+    - Test config hash changes on parameter modifications
+    - **Property 10**: Trace file round-trip fidelity
+    - **Property 14**: Config hash provenance
+    - _Requirements: 20.1-20.4, 21.1-21.4_
+
+- [ ] 14. Real-time visualization and results display
+  - [ ] 14.1 Implement display-only smoothing in ui/smoothing.py
+    - Apply 5-frame median filter to F0 for rendering ONLY
+    - Create strict module boundary: scoring code cannot access smoothed data
+    - Add test verifying separation: synthetic rapid pitch changes receive appropriate scoring penalties
+    - _Requirements: 9.1-9.4_
+  
+  - [ ] 14.2 Enhance piano roll with live F0 overlay
+    - Render performed F0 as continuous line over reference notes
+    - Color by pitch error: green (<20 cents), yellow (20-50 cents), red (≥50 cents)
+    - Apply UI smoothing for display only
+    - Update real-time at 60 Hz
+    - Display current score with temporal smoothing to prevent jumps
+    - _Requirements: 23.1-23.9_
+  
+  - [ ] 14.3 Create results screen in ui/results.py
+    - Display total score and dimension breakdown (pitch, rhythm, duration, stability)
+    - Show per-phrase scores
+    - Show per-note details: errors, vibrato detection, occupancy/coverage
+    - Highlight systematic bias (signed_error trends)
+    - Show octave offset per phrase
+    - _Requirements: 21.1-21.4_
+  
+  - [ ]* 14.4 Write UI tests
+    - Test smoothing module separation from scoring
+    - Test piano roll rendering with synthetic data
+    - Test color coding at error thresholds
+    - Verify 60 Hz update rate
+    - _Requirements: 9.1-9.4, 23.1-23.9_
+
+- [ ] 15. Integrate all components and comprehensive testing
+  - [ ] 15.1 Implement end-to-end performance flow
+    - Load chart and audio
+    - Run leakage detection
+    - Start audio input with latency compensation
+    - Process pitch in worker thread with selected backend
+    - Apply voicing gate and octave correction
+    - Align frames to notes
+    - Compute octave offset per phrase
+    - Score each note (pitch, rhythm, duration, stability)
+    - Detect vibrato where applicable
+    - Aggregate to phrase and performance scores
+    - Save to database and trace files
+    - Display results
+    - _Requirements: All_
+  
+  - [ ] 15.2 Implement SyntheticSinger test fixture
+    - perfect(): generates audio matching chart exactly
+    - offset_pitch(): systematic +N cents offset
+    - transpose(): octave shifts (-24, -12, +12, +24 semitones)
+    - delayed(): timing offset
+    - vibrato(): controlled vibrato parameters
+    - unstable(): aperiodic drift
+    - with_noise(): calibrated SNR reduction
+    - _Requirements: 24.1-24.15_
+  
+  - [ ] 15.3 Write synthetic performance tests
+    - Perfect performance → total ≥ 95
+    - +30 cents offset → pitch 55-75, rhythm ≥ 95
+    - +12 semitones → total ≥ 95, octave_offset=+12
+    - -24 semitones → total ≥ 95, octave_offset=-24
+    - +5 semitones (perfect fourth) → pitch < 40 (not forgiven)
+    - +300ms delay → rhythm < 60 AND pitch ≥ 90
+    - 6Hz vibrato 60 cents → vibrato=True, stability ≥ 90
+    - Aperiodic ±60 cent drift → vibrato=False, stability < 50
+    - Silence → total ≈ 0, coverage ≈ 0
+    - White noise → voicing gate rejects, total ≈ 0
+    - Freestyle notes (F) → not scored, not in database
+    - Rap notes (R) → pitch_score=None, rhythm scored
+    - Golden notes (*) → weight doubled
+    - _Requirements: 24.1-24.17_
+  
+  - [ ] 15.4 Write deterministic scoring regression tests
+    - Create 5 reference tuples: (chart, WAV, expected_scores.json)
+    - Process each WAV 3 times in offline mode
+    - Verify bitwise-identical scores across runs
+    - Use struct.pack to compare floating-point binary representations
+    - **Property 11**: Deterministic scoring reproducibility
+    - **Validates: Requirements 22.1-22.2**
+    - _Requirements: 22.1-22.3_
+  
+  - [ ]* 15.5 Write property-based integration tests
+    - **Property 4**: Timeline synchronization monotonicity
+    - **Property 5**: Backend-agnostic postprocessing
+    - **Property 11**: Deterministic scoring reproducibility
+    - Run all 15 correctness properties from design document
+    - _Requirements: All relevant properties_
+
+- [ ] 16. Final checkpoint - Ensure all tests pass, ask the user if questions arise
+
+- [ ] 17. Performance validation and acceptance criteria
+  - [ ] 17.1 Measure end-to-end latency
+    - Physical measurement: external camera recording screen + audio onset
+    - Count frames from audio to screen response: latency = frame_count/fps × 1000
+    - Verify p50 < 60ms, p99 < 90ms
+    - Document methodology and results in README
+    - _Requirements: 26.1-26.4_
+  
+  - [ ] 17.2 Validate xrun-free operation
+    - Run 4-minute continuous performance
+    - Verify zero xruns on target hardware (Intel i7-14700KF, RTX 4070 Ti Super, 32GB RAM)
+    - If xruns occur, diagnose and fix (buffer size, worker thread priority, etc.)
+    - _Requirements: 27.1-27.3_
+  
+  - [ ] 17.3 Verify all acceptance criteria
+    - Chart parser handles ≥50 real charts without exceptions
+    - Chart visualizer synchronizes within 50ms perception threshold
+    - Pitch backend benchmark report saved with all metrics
+    - Measured latency < 90ms documented in README
+    - All synthetic scenarios pass with expected scores
+    - Same WAV produces identical scores across 10 runs
+    - Zero xruns in 4-minute test
+    - Database record + note_scores + .npz trace after performance
+    - All thresholds in config/default.yaml: run grep on singer/scoring/, singer/pitch/, singer/audio/ for numeric literals other than 0, 1, 2, 100, 1200, 440, 60, 69, 12; each finding must either be moved to config or annotated with "# math constant: <explanation>"
+    - _Requirements: All MVP acceptance criteria from §11.3_
+  
+  - [ ] 17.4 Create acceptance test report
+    - Document all acceptance criteria results
+    - Include benchmark comparison tables
+    - Include latency measurement video/screenshots
+    - Include sample performance traces
+    - List any known limitations or edge cases
+    - _Requirements: All MVP acceptance criteria_
+
+## Notes
+
+- Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Each task references specific requirements from requirements.md for traceability
+- Property-based tests use hypothesis library and validate design correctness properties
+- Checkpoint tasks (4, 9, 16) ensure user feedback at critical milestones
+- All numerical thresholds must go in config/default.yaml (enforced by grep check)
+- Deterministic scoring is critical: no time.time(), thread scheduling, or unseeded random in scoring pipeline
+- Audio callback must be minimal: copy-only, no allocation, no logging, no locks (except ring buffer)
+- Display smoothing is strictly separated from scoring pipeline
+- No global DTW - timing errors must be measured, not forgiven
+- Phrase-level octave normalization allows register changes (chest voice → falsetto)
+- VDE (voicing decision error) is more important than RPA for karaoke use case
+
+## Task Dependency Graph
+
+```json
+{
+  "waves": [
+    { "id": 0, "tasks": ["1", "2.1"] },
+    { "id": 1, "tasks": ["2.2"] },
+    { "id": 2, "tasks": ["2.3", "2.4", "3.1"] },
+    { "id": 3, "tasks": ["3.2", "3.3"] },
+    { "id": 4, "tasks": ["3.4"] },
+    { "id": 5, "tasks": ["4"], "barrier": true },
+    { "id": 6, "tasks": ["5.1"] },
+    { "id": 7, "tasks": ["5.2", "5.3"] },
+    { "id": 8, "tasks": ["5.4", "6.1"] },
+    { "id": 9, "tasks": ["6.2", "6.3", "7.1"] },
+    { "id": 10, "tasks": ["7.2", "7.3", "7.4"] },
+    { "id": 11, "tasks": ["7.5", "8.1"] },
+    { "id": 12, "tasks": ["8.2"] },
+    { "id": 13, "tasks": ["8.3"] },
+    { "id": 14, "tasks": ["8.4"] },
+    { "id": 15, "tasks": ["9"], "barrier": true },
+    { "id": 16, "tasks": ["10.1"] },
+    { "id": 17, "tasks": ["10.2", "11.1"] },
+    { "id": 18, "tasks": ["11.2", "12.1"] },
+    { "id": 19, "tasks": ["12.2"] },
+    { "id": 20, "tasks": ["12.3"] },
+    { "id": 21, "tasks": ["12.4", "13.1", "13.2", "13.3"] },
+    { "id": 22, "tasks": ["13.4", "14.1"] },
+    { "id": 23, "tasks": ["14.2", "14.3"] },
+    { "id": 24, "tasks": ["14.4", "15.1"] },
+    { "id": 25, "tasks": ["15.2"] },
+    { "id": 26, "tasks": ["15.3", "15.4", "15.5"] },
+    { "id": 27, "tasks": ["16"], "barrier": true },
+    { "id": 28, "tasks": ["17.1", "17.2"] },
+    { "id": 29, "tasks": ["17.3"] },
+    { "id": 30, "tasks": ["17.4"] }
+  ]
+}
+```

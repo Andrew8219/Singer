@@ -1,0 +1,37 @@
+﻿[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "singer-mvp"
+version = "0.1.0"
+description = "Real-time vocal performance evaluation engine"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "PySide6>=6.5.0",
+    "sounddevice>=0.4.6",
+    "soundfile>=0.12.1",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "librosa>=0.10.0",
+    "onnxruntime>=1.15.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "hypothesis>=6.82.0",
+]
+benchmark = [
+    "aubio>=0.4.9",  # optional; requires pkg-config + libaubio
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "property: property-based tests using hypothesis",
+]
