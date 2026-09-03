@@ -41,7 +41,7 @@ The implementation follows a strict order where each module is built with tests 
     - Compute chart content hash for deduplication
     - _Requirements: 1.1-1.22_
   
-  - [ ]* 2.3 Implement UltraStar pretty printer in chart/printer.py
+  - [x]* 2.3 Implement UltraStar pretty printer in chart/printer.py
     - Format Chart back to valid .txt format
     - Preserve all headers and note formatting
     - **Property 1: Round-trip serialization**
