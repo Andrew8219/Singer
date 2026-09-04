@@ -31,7 +31,7 @@ class UltraStarParser:
     """Parse UltraStar .txt files into Chart objects."""
     
     # Encoding detection order (Req 1.16)
-    FALLBACK_ENCODINGS = ['utf-8', 'cp1252', 'cp1251']
+    FALLBACK_ENCODINGS = ['utf-8-sig', 'utf-8', 'cp1252', 'cp1251']
     
     @staticmethod
     def parse(path: Path, golden_weight: float = 2.0) -> Chart:
@@ -103,22 +103,22 @@ class UltraStarParser:
         artist = headers['ARTIST']
         bpm_raw = UltraStarParser._parse_bpm(headers['BPM'])
         bpm = bpm_raw * 4  # UltraStar BPM is ×4 (Req 1.4)
-        gap_ms = float(headers.get('GAP', 0))  # Req 1.2
+        gap_ms = float(UltraStarParser._normalize_number(headers.get('GAP', '0')))  # Req 1.2
         audio_file = headers.get('MP3') or headers.get('AUDIO')
         
         # Optional metadata
         video_file = headers.get('VIDEO')
         cover_file = headers.get('COVER')
         background_file = headers.get('BACKGROUND')
-        language = headers.get('LANGUAGE')
-        edition = headers.get('EDITION')
-        genre = headers.get('GENRE')
+        language = headers.get('LANGUAGE') or None
+        edition = headers.get('EDITION') or None
+        genre = headers.get('GENRE') or None
         year = int(headers['YEAR']) if 'YEAR' in headers and headers['YEAR'].isdigit() else None
-        creator = headers.get('CREATOR')
+        creator = headers.get('CREATOR') or None
         
         # Timing boundaries (Req 1.20)
-        start_ms = float(headers['START']) * 1000 if 'START' in headers else None
-        end_ms = float(headers['END']) if 'END' in headers else None
+        start_ms = float(UltraStarParser._normalize_number(headers['START'])) * 1000 if 'START' in headers and headers['START'] else None
+        end_ms = float(UltraStarParser._normalize_number(headers['END'])) if 'END' in headers and headers['END'] else None
         
         # Compute beat_ms
         beat_ms = 60000.0 / bpm
@@ -198,6 +198,12 @@ class UltraStarParser:
         
         raise EncodingError(tried)
     
+    
+    @staticmethod
+    def _normalize_number(value: str) -> str:
+        """Normalize number format: replace comma with period."""
+        return value.replace(',', '.')
+
     @staticmethod
     def _parse_bpm(value: str) -> float:
         """Parse BPM, normalizing comma to period (Req 1.3)."""

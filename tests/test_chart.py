@@ -270,3 +270,10 @@ def test_comma_decimal_separator():
         assert abs(chart.bpm - 482.0) < 0.01  # 120.5 × 4
     finally:
         temp_path.unlink()
+
+def test_utf8_bom():
+    """Test that UTF-8 BOM is correctly stripped."""
+    # The fixture has UTF-8 BOM at the beginning
+    chart = UltraStarParser.parse(Path('tests/fixtures/test_bom.txt'))
+    assert chart.title == "BOM Test"
+    assert chart.artist == "Test"

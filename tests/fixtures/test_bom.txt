@@ -1,0 +1,6 @@
+﻿#TITLE:BOM Test
+#ARTIST:Test
+#BPM:120
+#MP3:test.mp3
+: 0 4 5 Test
+E
