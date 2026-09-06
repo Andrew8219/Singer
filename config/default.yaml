@@ -79,10 +79,26 @@ models:
 benchmark:
   datasets_dir: ""
 
+ui:
+  # Visual offset between the audible song position and the drawn chart, in ms.
+  # Positive delays the picture. PortAudio under-reports output latency on
+  # Windows, so this is measured by ear ('[' / ']' in the window) and pinned here.
+  display_offset_ms: 0.0
+
 storage:
   keep_audio: true
   db_path: ~/.singer/performances.db
   trace_dir: ~/.singer/traces/
+
+calibration:
+  n_clicks: 20
+  click_duration_ms: 20.0
+  click_hz: 1000.0
+  click_level_dbfs: -6.0
+  click_spacing_s: 1.0
+  lead_in_s: 0.5
+  tail_s: 0.5
+  spread_threshold_ms: 10.0
 
 engine:
   version: "0.1.0"
