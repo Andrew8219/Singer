@@ -192,7 +192,7 @@ class Chart:
     # Metadata
     title: str
     artist: str
-    bpm: float              # Actual BPM (file value × 4)
+    bpm: float              # Raw #BPM value from file (the format's implicit ×4 is applied in beat_ms)
     gap_ms: float
     audio_file: str
     
@@ -214,7 +214,7 @@ class Chart:
     phrases: list[Phrase]
     
     # Computed
-    beat_ms: float           # 60000 / (BPM × 4)
+    beat_ms: float           # 60000 / (bpm × 4) — bpm is the raw #BPM value
     hash: str                # Content hash for deduplication
     
     def beat_to_ms(self, beat: int) -> float:

@@ -39,11 +39,14 @@ b) KEY IN devices.yaml MUST INCLUDE device + sample_rate + blocksize.
    also carry ``name`` (human-readable device name) for debugging.
 
 c) UNSTABLE MEASUREMENTS MUST NOT BE WRITTEN.
-   We report p50, p99, standard-deviation of the per-click delays.
-   If (p99 - p50) > 10 ms OR std_ms > 10 ms we refuse to save, return
-   ``saved=False``, and leave a ``warning`` string on the result.
-   10 ms was chosen as the threshold because it is below a typical
-   piano-roll display row-height (which maps to ~20 ms at 120 BPM).
+   We report p50 (median), sample MAXIMUM, and standard-deviation of the
+   per-click delays.  If (max - p50) > 10 ms OR std_ms > 10 ms we refuse
+   to save, return ``saved=False``, and leave a ``warning`` string on the
+   result.  10 ms was chosen as the threshold because it is below a
+   typical piano-roll display row-height (~20 ms at 120 BPM).  p99 was
+   deliberately replaced with max: with only 20 clicks per calibration
+   (the default) a 99th-percentile estimate is meaningless (it is the
+   single largest sample anyway, rounded down).
 
 d) LEAKAGE-DETECTOR BYPASS.
    The leakage detector (Task 4 / audio.leakage) blocks the system when
@@ -56,6 +59,8 @@ d) LEAKAGE-DETECTOR BYPASS.
      3. restores it on completion (including on exceptions).
    This bypass is reflected in the result object via a boolean flag
    ``leakage_bypassed`` so the UI wizard can surface it to the user.
+   Both modules agree explicitly on the single attribute name
+   ``leakage_check_enabled`` -- no guesswork over three candidate names.
 """
 
 from __future__ import annotations
@@ -94,13 +99,22 @@ class CalibrationResult:
     input_latency_ms: float
     measurements: list[float]
     p50_ms: float
-    p99_ms: float
+    max_ms: float
     std_ms: float
 
     saved: bool = False
     warning: Optional[str] = None
     leakage_bypassed: bool = False
     storage_key: Optional[dict[str, Any]] = None
+
+    @property
+    def p99_ms(self) -> float:
+        """Backwards-compatibility alias.
+
+        Replaced with the sample max because a 99th percentile is
+        meaningless on the default 20-click sample set.
+        """
+        return self.max_ms
 
 
 # ---------------------------------------------------------------------------
@@ -305,21 +319,25 @@ def detect_click_delays(
 
 
 def compute_statistics(measurements_ms: list[float]) -> tuple[float, float, float, float]:
-    """Return (median, p50, p99, std) for a list of per-click delays.
+    """Return (median, p50, max, std) for a list of per-click delays.
 
     NaN entries are silently dropped (they come from detect_click_delays
     when a window was too small, e.g. clipping at the buffer edges).
     Raises ``ValueError`` if fewer than 2 usable values remain -- the
     caller then marks the measurement as unstable.
+
+    The third element was historically "p99_ms" but is now the raw sample
+    maximum: a 99th percentile is meaningless on a sample of only 20
+    clicks (it equals the largest sample minus rounding noise).
     """
     arr = np.asarray([x for x in measurements_ms if np.isfinite(x)], dtype=np.float64)
     if arr.size < 2:
         raise ValueError("fewer than 2 valid click detections")
     p50 = float(np.percentile(arr, 50))
-    p99 = float(np.percentile(arr, 99))
+    maximum = float(np.max(arr))
     std = float(np.std(arr))
     median = float(np.median(arr))
-    return median, p50, p99, std
+    return median, p50, maximum, std
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +353,13 @@ class _LeakageBypassGuard:
     hear the speakers.  Without this guard the two features fight each
     other.  The guard restores whatever enabled-state the detector had
     on entry, even if the calibrator crashes.
+
+    The two modules (``audio.leakage`` and ``audio.calibration``) agree
+    explicitly on the single attribute name ``leakage_check_enabled`` --
+    there is no guesswork over multiple candidate names.
     """
+
+    _ATTR: str = "leakage_check_enabled"
 
     def __init__(self, detector: Optional[Any]):
         self._detector = detector
@@ -344,38 +368,25 @@ class _LeakageBypassGuard:
     def __enter__(self) -> bool:
         if self._detector is None:
             return False
-        enabled_attr = None
-        for name in ("enabled", "leakage_check_enabled", "skip_leakage_check"):
-            if hasattr(self._detector, name):
-                enabled_attr = name
-                break
-        if enabled_attr is None:
-            # Detector doesn't expose a toggle -- best-effort only.
+        if not hasattr(self._detector, self._ATTR):
+            # Detector doesn't expose the agreed-upon toggle.
             return False
-        self._prev = bool(getattr(self._detector, enabled_attr))
+        self._prev = bool(getattr(self._detector, self._ATTR))
         try:
-            setattr(self._detector, enabled_attr, False if enabled_attr.endswith("_check") else False)
-            # For detectors that expose ``skip_leakage_check`` instead of ``enabled``:
-            if enabled_attr == "skip_leakage_check":
-                setattr(self._detector, enabled_attr, True)
+            setattr(self._detector, self._ATTR, False)
         except Exception:
             logger.warning("could not disable leakage detector for calibration", exc_info=True)
+            self._prev = None
             return False
         return True
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if self._detector is None or self._prev is None:
             return
-        for name in ("enabled", "leakage_check_enabled", "skip_leakage_check"):
-            if hasattr(self._detector, name):
-                try:
-                    if name == "skip_leakage_check":
-                        setattr(self._detector, name, not self._prev)
-                    else:
-                        setattr(self._detector, name, self._prev)
-                except Exception:
-                    logger.warning("could not restore leakage detector state", exc_info=True)
-                return
+        try:
+            setattr(self._detector, self._ATTR, self._prev)
+        except Exception:
+            logger.warning("could not restore leakage detector state", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -638,14 +649,14 @@ class LatencyCalibrator:
         warning: Optional[str] = None
         measurements: list[float] = [float(x) for x in delays if np.isfinite(x)]
         try:
-            median, p50, p99, std = compute_statistics(delays)
+            median, p50, maximum, std = compute_statistics(delays)
         except ValueError as exc:
             # Too few usable detections.
             return CalibrationResult(
                 input_latency_ms=float("nan"),
                 measurements=[float(x) if np.isfinite(x) else 0.0 for x in delays],
                 p50_ms=float("nan"),
-                p99_ms=float("nan"),
+                max_ms=float("nan"),
                 std_ms=float("nan"),
                 saved=False,
                 warning=f"calibration failed: {exc}",
@@ -653,10 +664,10 @@ class LatencyCalibrator:
                 storage_key=self.storage_key(),
             )
 
-        spread = p99 - p50
+        spread = maximum - p50
         if spread > self.spread_threshold_ms or std > self.spread_threshold_ms:
             warning = (
-                f"unstable measurement: p99-p50={spread:.1f} ms, std={std:.1f} ms; "
+                f"unstable measurement: max-p50={spread:.1f} ms, std={std:.1f} ms; "
                 f"threshold is {self.spread_threshold_ms} ms.  Refusing to save.  "
                 "Re-run with the microphone closer to the speakers, or use a "
                 "loopback cable."
@@ -678,7 +689,7 @@ class LatencyCalibrator:
             input_latency_ms=float(median),
             measurements=measurements,
             p50_ms=float(p50),
-            p99_ms=float(p99),
+            max_ms=float(maximum),
             std_ms=float(std),
             saved=saved,
             warning=warning,

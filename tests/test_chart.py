@@ -20,7 +20,7 @@ def note_strategy(draw):
     start_beat = draw(st.integers(min_value=0, max_value=1000))
     length_beats = draw(st.integers(min_value=1, max_value=50))
     pitch = draw(st.integers(min_value=-12, max_value=24))
-    text = draw(st.text(min_size=1, max_size=20, alphabet=st.characters(min_codepoint=33, max_codepoint=126)))
+    text = draw(st.text(min_size=1, max_size=20, alphabet=st.characters(min_codepoint=32, max_codepoint=126) | st.characters(min_codepoint=0x0400, max_codepoint=0x04FF) | st.characters(min_codepoint=0x00A0, max_codepoint=0x00FF)))
     
     # Compute derived fields (simplified for testing)
     beat_ms = 125.0  # Assume 120 BPM
@@ -51,10 +51,10 @@ def note_strategy(draw):
 @st.composite
 def chart_strategy(draw):
     """Generate random Chart."""
-    title = draw(st.text(min_size=1, max_size=50, alphabet=st.characters(min_codepoint=33, max_codepoint=126)))
-    artist = draw(st.text(min_size=1, max_size=50, alphabet=st.characters(min_codepoint=33, max_codepoint=126)))
-    bpm_raw = draw(st.floats(min_value=60, max_value=300))
-    bpm = bpm_raw * 4  # UltraStar BPM is ×4
+    title = draw(st.text(min_size=1, max_size=50, alphabet=st.characters(min_codepoint=32, max_codepoint=126) | st.characters(min_codepoint=0x0400, max_codepoint=0x04FF)))
+    artist = draw(st.text(min_size=1, max_size=50, alphabet=st.characters(min_codepoint=32, max_codepoint=126) | st.characters(min_codepoint=0x0400, max_codepoint=0x04FF)))
+    # Chart.bpm holds the RAW #BPM value from the file (no ×4 here).
+    bpm = draw(st.floats(min_value=60, max_value=300))
     gap_ms = draw(st.floats(min_value=0, max_value=10000))
     audio_file = "test.mp3"
     
@@ -70,7 +70,7 @@ def chart_strategy(draw):
         for _ in range(num_notes):
             note = draw(note_strategy())
             # Recompute with actual BPM
-            beat_ms = 60000.0 / bpm
+            beat_ms = 60000.0 / (bpm * 4)
             start_ms = gap_ms + current_beat * beat_ms
             end_ms = gap_ms + (current_beat + note.length_beats) * beat_ms
             
@@ -105,7 +105,7 @@ def chart_strategy(draw):
         gap_ms=gap_ms,
         audio_file=audio_file,
         phrases=phrases,
-        beat_ms=60000.0 / bpm,
+        beat_ms=60000.0 / (bpm * 4),
         hash="test_hash",
     )
 
@@ -129,8 +129,8 @@ def test_round_trip_serialization(chart):
         # Check metadata
         assert chart2.title == chart.title
         assert chart2.artist == chart.artist
-        assert abs(chart2.bpm - chart.bpm) < 0.1  # BPM formatted with 2 decimals
-        assert abs(chart2.gap_ms - chart.gap_ms) < 0.1
+        assert abs(chart2.bpm - chart.bpm) < 1e-6
+        assert abs(chart2.gap_ms - chart.gap_ms) < 1e-6
         assert chart2.audio_file == chart.audio_file
         
         # Check phrases and notes
@@ -154,14 +154,15 @@ def test_beat_to_ms_consistency():
     chart = Chart(
         title="Test",
         artist="Test",
-        bpm=480.0,  # 120 × 4
+        bpm=120.0,  # raw #BPM value; beat_ms = 60000/(120*4) = 125 ms
         gap_ms=1000.0,
         audio_file="test.mp3",
     )
-    
+
+    assert abs(chart.beat_ms - 125.0) < 1e-9
     # Test known values
     assert chart.beat_to_ms(0) == 1000.0
-    assert abs(chart.beat_to_ms(4) - 1500.0) < 0.01  # 4 beats = 500ms at 120 BPM
+    assert abs(chart.beat_to_ms(4) - 1500.0) < 0.01  # 4 beats x 125 ms = 500 ms
     assert abs(chart.beat_to_ms(8) - 2000.0) < 0.01
 
 
@@ -201,7 +202,7 @@ def test_note_type_flags():
 # Encoding detection tests
 def test_encoding_utf8():
     """Test UTF-8 encoding detection."""
-    content = "#TITLE:Тест\n#ARTIST:ртист\n#BPM:120\n#MP3:test.mp3\n: 0 4 5 ривет\nE\n"
+    content = "#TITLE:Тест\n#ARTIST:Артист\n#BPM:120\n#MP3:test.mp3\n: 0 4 5 Привет\nE\n"
     with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
         f.write(content)
         temp_path = Path(f.name)
@@ -209,7 +210,8 @@ def test_encoding_utf8():
     try:
         chart = UltraStarParser.parse(temp_path)
         assert chart.title == "Тест"
-        assert chart.artist == "ртист"
+        assert chart.artist == "Артист"
+        assert chart.phrases[0].notes[0].text == "Привет"
     finally:
         temp_path.unlink()
 
@@ -267,7 +269,7 @@ def test_comma_decimal_separator():
     
     try:
         chart = UltraStarParser.parse(temp_path)
-        assert abs(chart.bpm - 482.0) < 0.01  # 120.5 × 4
+        assert abs(chart.bpm - 120.5) < 1e-9  # raw #BPM value, no ×4
     finally:
         temp_path.unlink()
 
@@ -277,3 +279,47 @@ def test_utf8_bom():
     chart = UltraStarParser.parse(Path('tests/fixtures/test_bom.txt'))
     assert chart.title == "BOM Test"
     assert chart.artist == "Test"
+
+def test_leading_space_preserved():
+    """Test that leading space in note text is preserved (Req 1.5)."""
+    content = "#TITLE:Test\n#ARTIST:Test\n#BPM:120\n#MP3:test.mp3\n: 0 4 0  а\nE\n"
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
+        f.write(content)
+        temp_path = Path(f.name)
+    
+    try:
+        chart = UltraStarParser.parse(temp_path)
+        assert chart.phrases[0].notes[0].text == " а", f"Expected ' а' but got '{chart.phrases[0].notes[0].text}'"
+    finally:
+        temp_path.unlink()
+
+def test_encoding_cp1252():
+    """Test CP1252 encoding detection (Western European)."""
+    content = "#TITLE:Café\n#ARTIST:Artíst\n#BPM:120\n#MP3:test.mp3\n: 0 4 5 Naïve\nE\n"
+    with tempfile.NamedTemporaryFile(mode='wb', suffix='.txt', delete=False) as f:
+        f.write(content.encode('cp1252'))
+        temp_path = Path(f.name)
+    
+    try:
+        chart = UltraStarParser.parse(temp_path)
+        assert chart.title == "Café"
+        assert chart.artist == "Artíst"
+        assert chart.phrases[0].notes[0].text == "Naïve"
+    finally:
+        temp_path.unlink()
+
+
+def test_encoding_cp1251():
+    """Test CP1251 encoding detection (Cyrillic)."""
+    content = "#TITLE:Тест\n#ARTIST:Артист\n#BPM:120\n#MP3:test.mp3\n: 0 4 5 Привет\nE\n"
+    with tempfile.NamedTemporaryFile(mode='wb', suffix='.txt', delete=False) as f:
+        f.write(content.encode('cp1251'))
+        temp_path = Path(f.name)
+    
+    try:
+        chart = UltraStarParser.parse(temp_path)
+        assert chart.title == "Тест"
+        assert chart.artist == "Артист"
+        assert chart.phrases[0].notes[0].text == "Привет"
+    finally:
+        temp_path.unlink()

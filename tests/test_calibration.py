@@ -314,7 +314,13 @@ def test_different_sample_rate_or_blocksize_uses_distinct_key(tmp_path):
 
 
 class FakeLeakageDetector:
+    """Matches the explicit attribute name agreed between calibration and leakage.
+
+    No guesswork over multiple names -- just ``leakage_check_enabled``.
+    """
     def __init__(self, enabled: bool = True):
+        self.leakage_check_enabled: bool = enabled
+        # Old names kept on the fake so we know the guard does NOT use them:
         self.enabled = enabled
         self.skip_leakage_check = False
 
@@ -375,8 +381,11 @@ def test_leakage_guard_disables_reenables_and_flags_result(tmp_path):
     )
     res = cal.measure(persist=True)
     assert res.leakage_bypassed is True
-    # State restored after measurement.
-    assert det.enabled is True
+    # State restored after measurement -- the agreed-upon explicit attribute.
+    assert det.leakage_check_enabled is True
+    # The guard must NOT touch the legacy attributes it used to guess at:
+    assert det.enabled is True  # unchanged (guard no longer uses it)
+    assert det.skip_leakage_check is False  # unchanged
     assert res.saved is True
 
 

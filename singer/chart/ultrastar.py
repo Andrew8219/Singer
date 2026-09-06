@@ -62,7 +62,8 @@ class UltraStarParser:
         i = 0
         
         while i < len(lines):
-            line = lines[i].strip()
+            raw_line = lines[i].rstrip('\r\n')
+            line = raw_line.strip()
             i += 1
             
             if not line:
@@ -87,8 +88,9 @@ class UltraStarParser:
                 
                 headers[key] = value
             else:
-                # Note or control line
-                note_lines.append(line)
+                # Note or control line.
+                # Keep trailing spaces: they belong to the syllable text (Req 1.5).
+                note_lines.append(raw_line.lstrip(' \t'))
         
         # Validate required headers (Req 1.1)
         required = ['TITLE', 'ARTIST', 'BPM']
@@ -101,8 +103,9 @@ class UltraStarParser:
         # Extract metadata
         title = headers['TITLE']
         artist = headers['ARTIST']
-        bpm_raw = UltraStarParser._parse_bpm(headers['BPM'])
-        bpm = bpm_raw * 4  # UltraStar BPM is ×4 (Req 1.4)
+        # Chart.bpm stores the RAW #BPM value from the file.
+        # The format's implicit ×4 lives in the beat_ms formula, not in this field.
+        bpm = UltraStarParser._parse_bpm(headers['BPM'])
         gap_ms = float(UltraStarParser._normalize_number(headers.get('GAP', '0')))  # Req 1.2
         audio_file = headers.get('MP3') or headers.get('AUDIO')
         
@@ -121,7 +124,7 @@ class UltraStarParser:
         end_ms = float(UltraStarParser._normalize_number(headers['END'])) if 'END' in headers and headers['END'] else None
         
         # Compute beat_ms
-        beat_ms = 60000.0 / bpm
+        beat_ms = 60000.0 / (bpm * 4)   # Req 1.4: #BPM is implicitly quadrupled
         
         # Parse notes
         phrases = UltraStarParser._parse_notes(
@@ -185,18 +188,52 @@ class UltraStarParser:
             encodings.append(encoding_header)
         encodings.extend(UltraStarParser.FALLBACK_ENCODINGS)
         
-        # Try each encoding
+        # Try each encoding.
+        #
+        # Careful: single-byte codecs such as cp1252 decode ALMOST ANY byte
+        # without raising, so a CP1251 (Cyrillic) file silently turns into
+        # mojibake ('Тест' -> 'Òåñò') instead of failing. Exceptions alone
+        # cannot separate cp1251 from cp1252 -- we must score the result.
+        raw = path.read_bytes()
         tried = []
+        candidates = []
         for enc in encodings:
             try:
-                with open(path, 'r', encoding=enc) as f:
-                    content = f.read()
-                return content, enc
+                text = raw.decode(enc)
             except (UnicodeDecodeError, LookupError):
                 tried.append(enc)
                 continue
-        
+            # Strict Unicode codecs are self-validating: trust them immediately.
+            if enc.replace('_', '-').lower() in ('utf-8', 'utf-8-sig', 'utf-16',
+                                                 'utf-16-le', 'utf-16-be', 'utf-32'):
+                return text, enc
+            candidates.append((enc, text))
+
+        if candidates:
+            # Prefer a decoding whose letters form a coherent Cyrillic text.
+            best_enc, best_text = candidates[0]
+            best_share = UltraStarParser._cyrillic_share(best_text)
+            for enc, text in candidates[1:]:
+                share = UltraStarParser._cyrillic_share(text)
+                if share > best_share + 0.10:
+                    best_enc, best_text, best_share = enc, text, share
+            return best_text, best_enc
+
         raise EncodingError(tried)
+
+    @staticmethod
+    def _cyrillic_share(text: str) -> float:
+        """Fraction of alphabetic characters that are Cyrillic.
+
+        Genuine Russian text scores near 1.0; a Western-European text
+        mis-decoded as CP1251 scores near 0.0, because its umlauts are a
+        handful of characters among mostly ASCII letters.
+        """
+        letters = [c for c in text if c.isalpha()]
+        if not letters:
+            return 0.0
+        cyr = sum(1 for c in letters if '\u0400' <= c <= '\u04FF')
+        return cyr / len(letters)
     
     
     @staticmethod
@@ -260,10 +297,11 @@ class UltraStarParser:
                 continue
             
             # Parse note fields: <type> <start> <length> <pitch> <text>
-            # Text may contain spaces, so split only first 4 fields (Req 1.5)
+            # Text may contain spaces and LEADING spaces are significant (Req 1.5)
+            # Parse first 4 tokens manually to preserve leading spaces in text
             parts = line.split(None, 4)
-            if len(parts) < 5:
-                logger.warning(f"{filename}: Malformed note line (missing fields): {line}")
+            if len(parts) < 4:
+                logger.debug(f"{filename}: Malformed note line (missing fields): {line}")
                 continue
             
             try:
@@ -271,7 +309,20 @@ class UltraStarParser:
                 start_beat = int(parts[1])
                 length_beats = int(parts[2])
                 pitch = int(parts[3])
-                text = parts[4]  # Preserve all spaces (Req 1.5)
+                
+                # Extract text: find where pitch token ends, take rest of line
+                # Find positions of first 4 tokens
+                pos = 0
+                for i in range(4):
+                    # Skip whitespace
+                    while pos < len(line) and line[pos] in ' \t':
+                        pos += 1
+                    # Skip token
+                    while pos < len(line) and line[pos] not in ' \t':
+                        pos += 1
+                
+                # Now pos is after 4th token, rest is text (with leading spaces)
+                text = line[pos+1:] if pos < len(line) else ""
                 
                 note = UltraStarParser._create_note(
                     type_char,

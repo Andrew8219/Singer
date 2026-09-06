@@ -26,12 +26,12 @@ class UltraStarPrinter:
         lines.append(f"#TITLE:{chart.title}")
         lines.append(f"#ARTIST:{chart.artist}")
         
-        # BPM: Convert back to file format (÷4)
-        bpm_file_value = chart.bpm / 4
-        lines.append(f"#BPM:{bpm_file_value:.2f}".replace('.', ','))  # Use comma as decimal separator
-        
+        # chart.bpm already holds the raw #BPM value -- write it verbatim.
+        # repr() of a float round-trips exactly; comma is the format's separator.
+        lines.append(f"#BPM:{chart.bpm!r}".replace('.', ','))
+
         if chart.gap_ms != 0:
-            lines.append(f"#GAP:{chart.gap_ms:.2f}")
+            lines.append(f"#GAP:{chart.gap_ms!r}")
         
         lines.append(f"#MP3:{chart.audio_file}")
         

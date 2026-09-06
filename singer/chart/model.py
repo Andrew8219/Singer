@@ -55,8 +55,13 @@ class Phrase:
     
     @property
     def text(self) -> str:
-        """Return concatenated syllable text."""
-        return " ".join(note.text for note in self.notes)
+        """Full lyric line of this phrase.
+
+        Syllables are concatenated, not joined with spaces: UltraStar stores the
+        gap between two words as a LEADING space on the following syllable
+        (Req 1.5), so joining with " " would double every gap.
+        """
+        return "".join(note.text for note in self.notes)
 
 
 @dataclass
@@ -70,7 +75,7 @@ class Chart:
     # Metadata
     title: str
     artist: str
-    bpm: float              # Actual BPM (file value × 4)
+    bpm: float              # Raw #BPM value from file (the format's ×4 is applied in beat_ms)
     gap_ms: float
     audio_file: str
     
@@ -92,7 +97,7 @@ class Chart:
     phrases: list[Phrase] = None
     
     # Computed
-    beat_ms: float = None           # 60000 / (BPM × 4)
+    beat_ms: float = None           # 60000 / (bpm × 4)
     hash: str = None                # Content hash for deduplication
     
     def __post_init__(self):
@@ -100,13 +105,13 @@ class Chart:
         if self.phrases is None:
             object.__setattr__(self, 'phrases', [])
         if self.beat_ms is None:
-            object.__setattr__(self, 'beat_ms', 60000.0 / self.bpm)
+            object.__setattr__(self, 'beat_ms', 60000.0 / (self.bpm * 4))
     
     def beat_to_ms(self, beat: int) -> float:
         """
         Convert beat to milliseconds.
         
-        Formula: time_ms = GAP + beat × (60000 / (BPM × 4))
+        Formula: time_ms = GAP + beat × beat_ms, where beat_ms = 60000 / (BPM × 4)
         
         Args:
             beat: Beat value from chart file
