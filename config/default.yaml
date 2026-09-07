@@ -14,8 +14,11 @@ leakage:
   test_tone_level_db: -20.0
 
 pitch:
-  backend: swiftf0_onnx
-  fallback_backend: librosa_yin
+  backend: swiftf0_onnx        # primary; its model is fetched once, then works offline
+  fallback_backend: yin        # no model, no network: usable before the first download
+  yin_frame_length: 1024       # 64 ms at 16 kHz; holds >2 periods of f0_min
+  yin_hop_size: 160            # 10 ms at 16 kHz
+  yin_threshold: 0.15          # YIN absolute threshold on the normalised difference
   aubio_buffer_size: 2048
   aubio_hop_size: 160
   
@@ -27,6 +30,9 @@ voicing:
   f0_max_hz: 1200.0
   noise_floor_percentile: 10.0
   noise_floor_window_s: 3.0
+  startup_threshold_db: -50.0  # floor used until the 3 s window has filled
+  noise_floor_min_db: -80.0    # keeps the floor off the quantisation noise
+  silence_gap_ms: 150.0        # silence this long makes the next sound an onset
 
 octave:
   max_jump_duration_ms: 60.0

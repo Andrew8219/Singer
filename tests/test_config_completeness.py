@@ -61,7 +61,12 @@ def test_config_pitch_section(default_config):
     assert "backend" in pitch
     assert "fallback_backend" in pitch
     assert pitch["backend"] == "swiftf0_onnx", "Default backend should be swiftf0_onnx per Req 25.6"
-    assert pitch["fallback_backend"] == "librosa_yin", "Fallback should be librosa_yin per Req 6.11"
+    assert pitch["fallback_backend"] == "yin", (
+        "Fallback must be the backend that needs no model download (Req 6.11): "
+        "swiftf0 fetches its model once, and until then nothing else can run"
+    )
+    for key in ("yin_frame_length", "yin_hop_size", "yin_threshold"):
+        assert key in pitch, f"Missing pitch.{key}"
 
 
 def test_config_voicing_section(default_config):
@@ -75,6 +80,9 @@ def test_config_voicing_section(default_config):
         "f0_max_hz",
         "noise_floor_percentile",
         "noise_floor_window_s",
+        "startup_threshold_db",
+        "noise_floor_min_db",
+        "silence_gap_ms",
     ]
     for key in required_keys:
         assert key in voicing, f"Missing voicing.{key}"
@@ -182,3 +190,17 @@ def test_config_engine_section(default_config):
     engine = default_config["engine"]
     assert "version" in engine
     assert engine["version"] == "0.1.0"
+
+def test_octave_window_can_span_the_longest_repairable_slip(default_config):
+    """These two keys constrain each other and are easy to set apart.
+
+    The reference median has to out-vote the slip, so the neighbourhood must be
+    wider than the longest run max_jump_duration_ms allows. When it is not, the
+    duration limit quietly means nothing and only one- or two-frame slips are
+    ever repaired -- with every test still green.
+    """
+    octave = default_config["octave"]
+    hop_ms = 1000.0 * default_config["pitch"]["yin_hop_size"] / 16000
+    longest_run = octave["max_jump_duration_ms"] / hop_ms
+    assert octave["max_lookahead_frames"] >= 1
+    assert longest_run >= 1, "max_jump_duration_ms is shorter than one frame"
