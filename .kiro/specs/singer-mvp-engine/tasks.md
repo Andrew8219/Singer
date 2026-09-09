@@ -358,6 +358,17 @@ The implementation follows a strict order where each module is built with tests 
     - **Property 13**: Verify detection at threshold boundaries
     - **Validates: Requirements 16.1-16.6**
     - _Requirements: 16.1-16.6_
+    - ОТКЛОНЕНИЕ ОТ Req 16.2, одобрено пользователем: отдельный этап
+      детренда скользящей медианой убран — медиана 150 мс вычитала часть
+      самого вибрато (ошибка от −71% на 4 Гц до +26% на 8 Гц; на 4 Гц
+      60 центов читались как ~18 и проваливались ниже extent_min).
+      Вместо этого тренд подгоняется вместе с синусоидой одной МНК-системой
+      [1, t, t², sin, cos] на сырых центах; R² меряет вклад только
+      синусоидальной части относительно дисперсии сырых центов; компонента
+      для вычитания — только синусоида, без тренда. На чистом синтетическом
+      вибрато ошибка 0.00% на 4.0–8.0 Гц. `vibrato.detrend_window_ms` в
+      конфиге не используется (оставлен с пометкой, удаление — решение
+      пользователя).
   
   - [x] 12.2 Implement note scorer in scoring/note_score.py
     - **Pitch score**: median_error via c50 curve from config: 100 / (1 + (E/scoring.pitch_c50_cents)²)

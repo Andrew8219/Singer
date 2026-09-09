@@ -687,15 +687,8 @@ def test_vibrato_outcome_recorded_on_note_score():
     assert r_vib.vibrato_rate_hz is not None
     assert abs(r_vib.vibrato_rate_hz - 6.0) <= 0.5
     assert r_vib.vibrato_extent_cents is not None
-    # NOTE (deviation from the ±10¢ in the fix prompt, needs user sign-off):
-    # the task-12 detector systematically underestimates extent by ~25%
-    # (150 ms sliding-median detrend against a 167 ms vibrato period:
-    # true 60¢ reads as ~44¢, stable across 600/1000 ms).  The recording
-    # itself is verbatim — score_note stores exactly what detect_vibrato
-    # reports — so the bound below documents the detector's known bias
-    # instead of re-litigating it.  Fixing the bias means changing
-    # detect_vibrato, which is out of scope for this fix.
-    assert abs(r_vib.vibrato_extent_cents - 60.0) <= 20.0
+    # Joint trend+sinusoid fit on raw cents: exact on clean synthetic.
+    assert abs(r_vib.vibrato_extent_cents - 60.0) <= 10.0
 
     assert r_flat.vibrato_detected is False
     assert r_flat.vibrato_rate_hz is None

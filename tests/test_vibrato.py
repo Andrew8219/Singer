@@ -19,7 +19,7 @@ import pytest
 
 from singer.chart.model import Note, NoteType
 from singer.pitch.base import PitchFrame
-from singer.scoring.vibrato import detect_vibrato, _sliding_median
+from singer.scoring.vibrato import detect_vibrato
 
 
 # ---------------------------------------------------------------------------
@@ -28,7 +28,6 @@ from singer.scoring.vibrato import detect_vibrato, _sliding_median
 
 HOP_MS = 10.0
 MIN_NOTE_MS = 300.0
-DETREND_WINDOW_MS = 150.0
 RATE_MIN_HZ = 4.0
 RATE_MAX_HZ = 8.0
 EXTENT_MIN = 20.0
@@ -130,9 +129,8 @@ def flat_frames(
 def test_extent_above_lower_bound():
     """Extent = 40 cents (above 20) at 5 Hz, 500 ms → vibrato detected.
 
-    The LSQ may fit at a slightly different frequency than the true 5 Hz,
-    which reduces the recovered amplitude.  40 cents ensures the detected
-    extent stays above extent_min_cents=20 even after this reduction.
+    The joint trend+sinusoid fit recovers the true extent on clean
+    synthetic vibrato.
     """
     note = make_note(duration_ms=500)
     frames = vibrato_frames(69, 500, rate_hz=5.0, extent_cents=40.0)
@@ -161,12 +159,7 @@ def test_extent_too_small():
 
 
 def test_extent_too_large():
-    """Extent = 300 cents at 5 Hz, 500 ms → no vibrato (above extent_max_cents).
-
-    The LSQ recovers only a fraction of the true amplitude when fitting at
-    a nearby frequency, so we need a large input to push the detected extent
-    above 150 cents.
-    """
+    """Extent = 300 cents at 5 Hz, 500 ms → no vibrato (above extent_max_cents)."""
     note = make_note(duration_ms=500)
     frames = vibrato_frames(69, 500, rate_hz=5.0, extent_cents=300.0)
     r = detect_vibrato(frames, note)
@@ -182,9 +175,6 @@ def test_rate_at_grid_lower_bound():
     """Rate = 4.5 Hz (on grid) at 1000 ms → vibrato detected.
 
     1000 ms × 4.5 Hz = 4.5 periods, well above min_periods=2.
-    The detected rate may differ slightly from the true rate because the LSQ
-    finds the best-fitting frequency, which can be offset by the detrending
-    step.  We allow ±0.5 Hz tolerance.
     """
     note = make_note(duration_ms=1000)
     frames = vibrato_frames(69, 1000, rate_hz=4.5, extent_cents=60.0)
@@ -312,16 +302,16 @@ def test_vibrato_component_subtracted():
     assert vib_result.detected is True
     assert vib_result.component is not None
 
-    # Compute residual (in cents) for vibrato frames
+    # Compute residual (in cents) for vibrato frames.
+    # The component is the sinusoidal part of a joint trend+sinusoid
+    # fit on the RAW cents, so it is subtracted from the raw trace —
+    # no separate detrending.
     expected_hz = 440.0 * (2.0 ** ((midi - 69) / 12.0))
     cents_vib = np.array([
         1200.0 * math.log2(f.f0_hz / expected_hz) for f in vib_frames
     ])
-    detrend_win = max(1, round(DETREND_WINDOW_MS / HOP_MS))
-    med = _sliding_median(cents_vib, detrend_win)
-    residual_vib = cents_vib - med
     # After subtracting component
-    residual_vib_corrected = residual_vib - vib_result.component
+    residual_vib_corrected = cents_vib - vib_result.component
     std_corrected = float(np.std(residual_vib_corrected))
 
     # Noise-only signal
@@ -331,9 +321,7 @@ def test_vibrato_component_subtracted():
     cents_noise = np.array([
         1200.0 * math.log2(f.f0_hz / expected_hz) for f in noise_frames
     ])
-    med_noise = _sliding_median(cents_noise, detrend_win)
-    residual_noise = cents_noise - med_noise
-    std_noise = float(np.std(residual_noise))
+    std_noise = float(np.std(cents_noise))
 
     # The corrected vibrato residual must have MUCH LOWER std than the noise
     # residual, meaning stability_score will be higher.
@@ -380,3 +368,28 @@ def test_unvoiced_gaps():
     r = detect_vibrato(all_frames, note)
     # 40 voiced frames at 10 ms hop = 400 ms of data, 5 Hz = 2 periods
     assert r.detected is True
+
+
+# ---------------------------------------------------------------------------
+# 9. Joint-fit accuracy across the whole rate grid.
+#
+# Regression for the median-detrend bias (user measurement): the old
+# sliding-median stage attenuated the modulation from −71% (4 Hz) to
+# +26% (8 Hz); at 4 Hz a 60-cent vibrato read as ~18 cents and fell
+# below extent_min_cents, so vibrato was missed entirely.  The joint
+# [1, t, t², sin, cos] fit on raw cents recovers the true values at
+# every grid point.  Restoring the median detrend must fail this test.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rate_hz", [4.0, 5.0, 6.0, 7.0, 8.0])
+def test_joint_fit_accuracy_across_grid(rate_hz: float):
+    """60-cent vibrato at 4–8 Hz, 600 ms: detected, rate ±0.1, extent ±10."""
+    note = make_note(duration_ms=600)
+    frames = vibrato_frames(69, 600, rate_hz=rate_hz, extent_cents=60.0)
+    r = detect_vibrato(frames, note)
+    assert r.detected is True
+    assert r.rate_hz is not None
+    assert r.rate_hz == pytest.approx(rate_hz, abs=0.1)
+    assert r.extent_cents is not None
+    assert r.extent_cents == pytest.approx(60.0, abs=10.0)

@@ -236,7 +236,6 @@ def score_note(
         # Vibrato detection and component subtraction
         vib = detect_vibrato(
             frames, note,
-            hop_ms=hop_ms,
             k_phrase=k_phrase,
         )
         # Req 16.6: record the detection outcome itself, not just the
@@ -246,24 +245,14 @@ def score_note(
         result.vibrato_rate_hz = vib.rate_hz
         result.vibrato_extent_cents = vib.extent_cents
         if vib.detected and vib.component is not None:
-            # Subtract vibrato component from residuals.
-            # The component is fitted to the DETRENDED residual (raw − median),
-            # so we must detrend first, subtract, then compute std.
+            # Subtract ONLY the sinusoidal part from the RAW cents.
+            # The joint LSQ already separated trend from vibrato, so no
+            # median detrending is needed (or wanted) here.
             cents_arr = np.array([
                 error_cents(fr.f0_hz, expected_hz)
                 for fr in alignment.valid_frames
                 if fr.f0_hz > 0
             ])
-            # Detrend via sliding median (same as in detect_vibrato)
-            detrend_frames = max(1, round(150.0 / hop_ms))  # ~150 ms
-            med = np.empty(len(cents_arr), dtype=np.float64)
-            half = detrend_frames // 2
-            for idx in range(len(cents_arr)):
-                lo = max(0, idx - half)
-                hi = min(len(cents_arr), idx - half + detrend_frames)
-                med[idx] = np.median(cents_arr[lo:hi])
-            residual = cents_arr - med
-
             # Align component with valid frames
             vib_frames_mask = [
                 fr for fr in frames
@@ -277,12 +266,12 @@ def score_note(
                 }
                 valid_filtered = [fr for fr in alignment.valid_frames if fr.f0_hz > 0]
                 corrected = np.array([
-                    error_cents(fr.f0_hz, expected_hz) - med[i]
+                    error_cents(fr.f0_hz, expected_hz)
                     - comp_by_time.get(fr.song_time_ms, 0.0)
-                    for i, fr in enumerate(valid_filtered)
+                    for fr in valid_filtered
                 ])
             else:
-                corrected = residual
+                corrected = cents_arr
         else:
             corrected = np.array([
                 error_cents(fr.f0_hz, expected_hz)

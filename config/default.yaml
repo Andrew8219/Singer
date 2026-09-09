@@ -70,6 +70,10 @@ transpose:
 
 vibrato:
   min_note_ms: 300.0
+  # UNMAINTAINED (user-approved deviation from Req 16.2): the detector now
+  # fits trend + sinusoid jointly on raw cents and reads no detrend key.
+  # Kept, NOT deleted: test_config_completeness requires the key to exist,
+  # and removal is a user decision (asked, pending).
   detrend_window_ms: 150.0
   rate_min_hz: 4.0
   rate_max_hz: 8.0
