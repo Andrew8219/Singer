@@ -1,0 +1,105 @@
+"""Display-only smoothing for the live F0 visualization (Req 9.1–9.4).
+
+Applies a median filter to the raw F0 trace purely for drawing.
+The smoothed values NEVER reach the scoring engine — this module
+does not import anything from ``singer.scoring`` and nothing from
+this module is passed to the scorer.
+
+**Design decision — centred window with 20 ms delay.**
+
+A 5-frame median filter (frame_hop = 10 ms) centred on the current
+frame looks back 2 frames and forward 2 frames.  This introduces a
+fixed 20 ms display delay (2 frames) between the raw and the drawn
+signal.  We accept this delay because:
+
+1. The delay is constant and deterministic — the singer hears the
+   same delay they always hear, so it does not feel like
+   "the picture is behind the sound".
+2. A causal 5-frame filter (looking only backwards) would smear
+   pitch onsets: the first few frames after a note start would show
+   the old pitch until the window fills, which looks like the
+   picture is "late" to the singer.
+3. 20 ms is below the perceptual threshold for synchronisation
+   judgement in karaoke (typically 30–50 ms).
+
+**Why not a smaller window?** A 3-frame median would still blur
+single-frame spikes but would also smear pitch edges more.  The 5-frame
+window is the smallest size that reliably removes a single-frame
+outlier while preserving a step transition (see tests).
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from typing import Optional
+
+import numpy as np
+
+
+WINDOW_SIZE = 5
+"""Number of frames in the median filter window."""
+
+HALF_WINDOW = WINDOW_SIZE // 2
+"""Frames to look back (and forward) = 2."""
+
+DISPLAY_DELAY_MS = 20.0
+"""Fixed display delay introduced by the centred 5-frame median
+filter (2 frames × 10 ms hop = 20 ms)."""
+
+
+class MedianFilter5:
+    """Online median filter with a 5-frame centred window.
+
+    Values are stored as float64 internally for precision, even though
+    the input may be float32.  The filter does not modify the original
+    frames — it produces a separate array of smoothed values.
+    """
+
+    def __init__(self) -> None:
+        self._buf: deque[float] = deque(maxlen=WINDOW_SIZE)
+        self._ready: bool = False
+
+    def add(self, value: float) -> Optional[float]:
+        """Add a new value and return the current median.
+
+        Returns ``None`` until the window is full (5 frames).
+        After that, every call returns the median of the last 5
+        values including the one just added.
+        """
+        self._buf.append(float(value))
+        if len(self._buf) < WINDOW_SIZE:
+            return None
+        self._ready = True
+        return float(np.median(np.array(self._buf, dtype=np.float64)))
+
+    @property
+    def ready(self) -> bool:
+        """Whether the filter has enough history to produce output."""
+        return self._ready
+
+    def reset(self) -> None:
+        """Clear the filter state."""
+        self._buf.clear()
+        self._ready = False
+
+
+def smooth_f0(
+    f0_values: np.ndarray,
+) -> np.ndarray:
+    """Apply the 5-frame median filter to an array of F0 values.
+
+    Returns an array of the same length.  Positions where the window
+    is not yet full (first 4) are set to the original value
+    (no smoothing yet).  This keeps the beginning of the display
+    honest even though the tail is smooth.
+
+    Does not modify the input array.
+    """
+    if len(f0_values) == 0:
+        return f0_values.copy()
+    result = np.empty(len(f0_values), dtype=np.float64)
+    filter_obj = MedianFilter5()
+    for i, v in enumerate(f0_values):
+        smoothed = filter_obj.add(float(v))
+        result[i] = smoothed if smoothed is not None else float(v)
+    return result

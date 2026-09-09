@@ -47,9 +47,19 @@ def _make_stream(
 
 
 def test_xrun_status_bumps_counter_and_escalates_blocksize():
+    """Req 3.4 / Req 27.2.
+
+    ``_open_stream`` is stubbed out: this test must never touch a real
+    audio device. Opening a live PortAudio stream here leaves an orphaned
+    native callback thread running after the test returns, which crashes
+    the interpreter later (access violation, "no Python frame").
+    """
     stream, _ = _make_stream(blocksize=256)
     assert stream.stats.xrun_count == 0
     assert stream.stats.escalated_blocksize is False
+
+    opens: list[int] = []
+    stream._open_stream = lambda: opens.append(stream.active_blocksize)
 
     stream._worker = threading.Thread(target=lambda: None, daemon=True)
     stream._worker.start()
@@ -58,22 +68,19 @@ def test_xrun_status_bumps_counter_and_escalates_blocksize():
     block = np.zeros(256, dtype=np.float32)
     stream.simulate_callback(block, status_flags="Input overflow")
     assert stream.stats.xrun_count == 1
+
     # Escalation happens on the worker side, so simulate one flush pass.
     stream._flush_pending_xrun_logs()
-    if stream.stats.xrun_count > 0 and not stream.stats.escalated_blocksize \
-            and stream.active_blocksize < 512:
-        stream._reopen_with_escalated_blocksize()
-    # simulate_callback is called from tests so _open_stream will fail
-    # because sounddevice streams are not open. That's fine; the
-    # escalated_blocksize flag is what we actually check.
-    # (In production start() opens it with the new size properly.)
-    # Just check that the stats field was set by the internal helper:
-    # Re-call the helper manually since _open_stream may have raised.
-    try:
-        stream._reopen_with_escalated_blocksize()
-    except Exception:
-        pass
+    stream._reopen_with_escalated_blocksize()
+
+    assert stream.active_blocksize == 512
     assert stream.stats.escalated_blocksize is True
+    # The stream was reopened exactly once, and with the NEW blocksize.
+    assert opens == [512]
+
+    # Escalation is one-shot: a second xrun must not reopen again.
+    stream._reopen_with_escalated_blocksize()
+    assert opens == [512]
     assert stream.active_blocksize == 512
 
 

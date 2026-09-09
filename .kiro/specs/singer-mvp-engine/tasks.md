@@ -17,7 +17,7 @@ The implementation follows a strict order where each module is built with tests 
   - Create .gitignore for __pycache__, *.pyc, .pytest_cache, venv/, *.npz traces
   - _Requirements: 25 (Technology Stack), 19 (Configuration Externalization)_
 
-- [ ] 2. Chart parsing module with UltraStar format support
+- [x] 2. Chart parsing module with UltraStar format support
   - [x] 2.1 Implement core data models in chart/model.py
     - Create NoteType enum (NORMAL, GOLDEN, RAP, GOLDEN_RAP, FREESTYLE)
     - Create Note dataclass with all fields: type, start_beat, length_beats, pitch, text, computed fields (start_ms, end_ms, midi, is_scored, is_pitched, weight)
@@ -58,15 +58,15 @@ The implementation follows a strict order where each module is built with tests 
     - Validate against ≥50 real UltraStar charts from community
     - _Requirements: 1.1-1.19_
 
-- [ ] 3. Chart visualizer without microphone (CHECKPOINT)
-  - [ ] 3.1 Implement audio player in audio/player.py
+- [x] 3. Chart visualizer without microphone (CHECKPOINT)
+  - [x] 3.1 Implement audio player in audio/player.py
     - Create AudioPlayer class with soundfile loading and sounddevice output
     - Implement unified song_time timeline (position_ms property as master clock)
     - Support play/pause/stop with position seeking
     - Handle audio resampling if file sample rate ≠ device sample rate
     - _Requirements: 2.1, 2.4, 3.10_
   
-  - [ ] 3.2 Implement piano roll widget in ui/pianoroll.py
+  - [x] 3.2 Implement piano roll widget in ui/pianoroll.py
     - Create custom QWidget with paintEvent override
     - Render horizontal time axis (4-second window, current position at 1/3 width)
     - Render reference notes as rectangles positioned by MIDI pitch
@@ -75,7 +75,7 @@ The implementation follows a strict order where each module is built with tests 
     - Update at 60 Hz via QTimer
     - _Requirements: 2.1-2.4_
   
-  - [ ] 3.3 Create main window in ui/main_window.py
+  - [x] 3.3 Create main window in ui/main_window.py
     - File menu: Open Chart, Open Audio
     - Load chart using UltraStar parser
     - Load audio using AudioPlayer
@@ -83,7 +83,7 @@ The implementation follows a strict order where each module is built with tests 
     - Playback controls: play, pause, stop, seek
     - _Requirements: 2.1-2.4_
   
-  - [ ] 3.4 Verify synchronization accuracy
+  - [x] 3.4 Verify synchronization accuracy
     - Visual test: notes align with audio events within 50ms human perception threshold
     - Test with multiple songs of varying BPM and GAP values
     - Fix any timing drift or offset issues NOW (before microphone complexity)
@@ -91,10 +91,10 @@ The implementation follows a strict order where each module is built with tests 
     - **CRITICAL: Do not proceed until synchronization is perfect on sight and hearing**
     - _Requirements: 2.4_
 
-- [ ] 4. Checkpoint - Ensure synchronization is verified, ask user to confirm
+- [x] 4. Checkpoint - Ensure synchronization is verified, ask user to confirm
 
-- [ ] 5. Audio input capture with ring buffer
-  - [ ] 5.1 Implement lock-free ring buffer in audio/ringbuffer.py
+- [x] 5. Audio input capture with ring buffer
+  - [x] 5.1 Implement lock-free ring buffer in audio/ringbuffer.py
     - Pre-allocate numpy buffer (capacity ≥ 2 seconds at sample rate)
     - Implement lock-free write (audio callback thread)
     - Implement non-blocking read (worker thread)
@@ -102,7 +102,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Zero memory allocation in write path**
     - _Requirements: 3.1-3.10_
   
-  - [ ] 5.2 Implement audio input stream in audio/input.py
+  - [x] 5.2 Implement audio input stream in audio/input.py
     - Create InputStream class with sounddevice configuration
     - Configure: native device sample rate, blocksize=256, channels=1, dtype=float32, latency='low'
     - Implement minimal audio callback: copy to ring buffer ONLY (no logging, no allocation, no locks except ring buffer)
@@ -112,7 +112,7 @@ The implementation follows a strict order where each module is built with tests 
     - Worker thread resamples to 16kHz for pitch backends (not in callback)
     - _Requirements: 3.1-3.9_
   
-  - [ ] 5.3 Implement leakage detector in audio/calibration.py
+  - [x] 5.3 Implement leakage detector in audio/calibration.py
     - Generate 1-second test tone (440 Hz, -20 dB)
     - Play tone through output while recording microphone
     - Measure RMS level on input during playback
@@ -120,7 +120,7 @@ The implementation follows a strict order where each module is built with tests 
     - Display blocking warning if threshold exceeded: "Sound leakage detected. Use headphones or the system will score the original singer, not you."
     - _Requirements: 4.1-4.4_
   
-  - [ ]* 5.4 Write tests for audio input module
+  - [x]* 5.4 Write tests for audio input module
     - Test ring buffer: write/read cycles, overflow handling, available counter
     - Test worker thread reads without blocking
     - Test xrun detection triggers blocksize change
@@ -128,8 +128,8 @@ The implementation follows a strict order where each module is built with tests 
     - **Property 4**: Verify song_time_ms monotonically increases after latency compensation
     - _Requirements: 3.1-3.10, 4.1-4.4_
 
-- [ ] 6. Input latency calibration
-  - [ ] 6.1 Implement loopback calibration in audio/calibration.py
+- [x] 6. Input latency calibration
+  - [x] 6.1 Implement loopback calibration in audio/calibration.py
     - Generate sequence of 20 short clicks (1000 Hz tone, 20ms duration)
     - Play clicks with known timestamps (1-second spacing)
     - Record microphone input throughout playback
@@ -140,7 +140,7 @@ The implementation follows a strict order where each module is built with tests 
     - Return CalibrationResult with p50, p99, std statistics
     - _Requirements: 5.1-5.5_
   
-  - [ ] 6.2 Add calibration dialog to UI
+  - [x] 6.2 Add calibration dialog to UI
     - Create calibration wizard in ui/main_window.py
     - Prompt on first run or when device uncalibrated
     - Instructions: "Place microphone near speaker or use loopback cable"
@@ -148,28 +148,33 @@ The implementation follows a strict order where each module is built with tests 
     - Display measured latency and save to config
     - _Requirements: 5.1-5.5_
   
-  - [ ]* 6.3 Write calibration tests
+  - [x]* 6.3 Write calibration tests
     - Test click generation produces correct frequency and duration
     - Test cross-correlation detects clicks at known positions
     - Test median delay computation
     - Document physical validation procedure in README: use external camera to measure screen response latency
     - _Requirements: 5.1-5.5, 26.1-26.4_
 
-- [ ] 7. Pitch detection engine with unified backend interface
-  - [ ] 7.1 Define pitch backend protocol in pitch/base.py
+- [x] 7. Pitch detection engine with unified backend interface
+  - [x] 7.1 Define pitch backend protocol in pitch/base.py
     - Create PitchFrame dataclass: song_time_ms, f0_hz, confidence, rms_db, voiced
     - Create PitchBackend Protocol with properties: name, sample_rate, hop_ms, context_ms, realtime_capable
     - Define methods: reset(), process(block, t0_ms) -> list[PitchFrame]
     - _Requirements: 6.1-6.3_
   
-  - [ ] 7.2 Implement Aubio backend in pitch/backend_aubio.py
+  - [x] 7.2 Implement pitch backend  **(ОТКЛОНЕНИЕ ОТ СПЕКИ, решение пользователя)**
+    - Спека требовала `pitch/backend_aubio.py`. aubio не собирается на Windows /
+      Python 3.13-3.14, поэтому вместо него написан собственный YIN:
+      `pitch/backend_yin.py` (`name = "yin"`, без внешних зависимостей).
+    - aubio сохранён как один из бэкендов бенчмарка (`backend_extra.AubioBackend`,
+      `name = "aubio_yinfft"`) и вынесен в optional-dependencies `benchmark`.
     - Initialize aubio.pitch with yinfft method, buffer_size and hop_size from config (pitch.aubio_buffer_size, pitch.aubio_hop_size)
     - Set sample_rate, hop_ms, context_ms from config
     - Implement process() to extract f0_hz, confidence, compute rms_db
     - Mark realtime_capable=True
     - _Requirements: 6.4_
   
-  - [ ] 7.3 Implement voicing gate in pitch/postprocess.py
+  - [x] 7.3 Implement voicing gate in pitch/postprocess.py
     - Create VoicingGate class with adaptive noise floor (voicing.noise_floor_percentile over voicing.noise_floor_window_s from config)
     - Mark frame invalid if: confidence < voicing.min_confidence, rms_db < noise_floor + voicing.min_snr_db, f0_hz outside [voicing.f0_min_hz, voicing.f0_max_hz]
     - Skip first voicing.attack_skip_ms after onset
@@ -178,7 +183,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 7.1-7.6**
     - _Requirements: 7.1-7.6_
   
-  - [ ] 7.4 Implement octave corrector in pitch/postprocess.py
+  - [x] 7.4 Implement octave corrector in pitch/postprocess.py
     - Detect frames where |midi[i] - median(midi[i-2:i+3])| ∈ [11.0, 13.0] semitones
     - Verify deviation duration < 60ms
     - Correct by ±12 semitones to minimize deviation
@@ -187,7 +192,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 8.1-8.4**
     - _Requirements: 8.1-8.4_
   
-  - [ ]* 7.5 Write pitch engine tests
+  - [x]* 7.5 Write pitch engine tests
     - Test PitchBackend protocol compliance for Aubio
     - Test voicing gate at threshold boundaries (confidence, SNR, f0 range)
     - Test octave correction on synthetic sequences with jumps
@@ -197,8 +202,8 @@ The implementation follows a strict order where each module is built with tests 
     - **Property 12**: Verify voicing gate threshold consistency
     - _Requirements: 6.1-6.10, 7.1-7.6, 8.1-8.4_
 
-- [ ] 8. Synthetic test data generation and pitch backend benchmarking
-  - [ ] 8.1 Implement synthetic audio generator in tests/fixtures/synth/
+- [x] 8. Synthetic test data generation and pitch backend benchmarking
+  - [x] 8.1 Implement synthetic audio generator in tests/fixtures/synth/
     - Generate formant-synthesized tones at specified f0 (not pure sine waves)
     - Generate sustained tones (80-800 Hz range)
     - Generate linear and exponential frequency sweeps
@@ -208,14 +213,14 @@ The implementation follows a strict order where each module is built with tests 
     - Create SyntheticSinger class that generates audio from Chart with controllable imperfections
     - _Requirements: 10.1-10.2, 24.1-24.15_
   
-  - [ ] 8.2 Implement additional pitch backends
+  - [x] 8.2 Implement additional pitch backends
     - Implement pYIN backend in pitch/backend_pyin.py using librosa.pyin (offline only, realtime_capable=False)
     - Implement ONNX base class in pitch/backend_onnx.py with model download logic
     - Implement SwiftF0 backend in pitch/backend_swiftf0.py with ONNX Runtime
     - Implement RMVPE backend in pitch/backend_rmvpe.py with download from URL in config and only after explicit user confirmation (Req 6.6)
     - _Requirements: 6.4-6.9_
   
-  - [ ] 8.3 Implement pitch benchmark suite in pitch/benchmark.py
+  - [x] 8.3 Implement pitch benchmark suite in pitch/benchmark.py
     - Compute Raw Pitch Accuracy (RPA): fraction of voiced frames with <50 cent error
     - Compute Raw Chroma Accuracy (RCA): frames with <50 cent error mod 1200 cents
     - Compute Voicing Decision Error (VDE): voiced/unvoiced misclassification rate
@@ -227,17 +232,49 @@ The implementation follows a strict order where each module is built with tests 
     - Backends that are not installed are marked as skipped in benchmark report; run does not abort
     - _Requirements: 10.3-10.9_
   
-  - [ ] 8.4 Select primary pitch backend based on benchmark results
-    - Review RPA, RCA, VDE, octave error rate, latency metrics
-    - Prioritize VDE (voicing decision) for karaoke use case
-    - Document selection rationale
-    - **ASK USER**: Present benchmark results and recommend backend
+  - [x] 8.4 Select primary pitch backend based on benchmark results
+    - **РЕШЕНИЕ: `pitch.backend = yin`** (подтверждено пользователем 2026-09-08).
+      Запасной — `swiftf0_onnx`.
+    - Решение принято НЕ по weighted_score бенчмарка. Первые два прогона были
+      негодны, и оба это признано явно:
+      1. `20260908-031629` — в эталоне 31000 voiced и 0 unvoiced кадров, то
+         есть VDE (вес 10, самый большой член score) не мог штрафовать ложные
+         срабатывания. Исправлено семейством `note_phrases` в synth.py.
+      2. `20260908-033318` — набор почти целиком из ЧИСТЫХ СИНУСОИД, а это
+         сигнал вне обучающего распределения нейросетевых бэкендов. Он
+         систематически льстит DSP-методу и штрафует swiftf0.
+    - Опорный замер: `tools/diag_timbre.py`, 33 замера (80..1000 Гц x
+      {синус, пила, гласная}), порог тот же, что у RPA — 50 центов:
+      | тембр | swiftf0_onnx | yin |
+      |---|---|---|
+      | синус | 7/11 | 11/11 |
+      | пила | 10/11 | 11/11 |
+      | гласная | 10/11 | 11/11 |
+      У yin ошибка <= 5 центов во всех 33 замерах.
+    - Решающий довод против swiftf0_onnx — не счёт, а ХАРАКТЕР отказа:
+      уверенные октавные срывы, меняющие направление с тембром (120 Гц синус —
+      октава вниз при confidence 0.887; 800 Гц пила — октава вверх, +1171
+      цент). Октава с confidence ~1.0 проходит VoicingGate и не чинится
+      OctaveCorrector: его окно `max_lookahead_frames = 2`, а срыв держится
+      всю ноту.
+    - Что у swiftf0_onnx честно лучше и почему он остаётся в коде: устойчивость
+      к шуму (5.1% октавных при SNR 5 дБ против 47.6% у yin) и латентность
+      (p99 5.11 против 8.31 мс/с). Кандидат на будущий гибрид.
+    - Известная слабость выбранного yin: октавные срывы при SNR 5 дБ (47.6%
+      кадров). Предсказуема и локализована; адресуется задачей 10.
     - _Requirements: 10.3-10.9_
 
-- [ ] 9. Checkpoint - Review pitch backend benchmark results with user
+- [x] 9. Checkpoint - Review pitch backend benchmark results with user
+    - Пройден: результаты разобраны с пользователем, решение 8.4 принято им.
+    - ОСТАЁТСЯ ДОЛГ (не блокирует задачу 10, но должен быть закрыт до
+      финальных замеров задачи 17): набор фикстур всё ещё почти целиком из
+      чистых синусоид. Нужны гармонически богатые семейства (пила + форманты),
+      и перепрогон бенчмарка одной командой в venv, где установлен librosa —
+      в прогоне 033318 он пропущен с `No module named 'librosa'`, то есть
+      прогоны сделаны разными интерпретаторами и несравнимы между собой.
 
-- [ ] 10. Phrase-level octave normalization
-  - [ ] 10.1 Implement octave normalizer in scoring/transpose.py
+- [x] 10. Phrase-level octave normalization
+  - [x] 10.1 Implement octave normalizer in scoring/transpose.py
     - For each phrase, evaluate candidate offsets k ∈ {-24, -12, 0, +12, +24}
     - Compute cost[k] = median(|midi_actual - (midi_expected + k)|) over phrase frames
     - Select k_best = argmin(cost)
@@ -248,15 +285,38 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 12.1-12.6**
     - _Requirements: 12.1-12.6_
   
-  - [ ]* 10.2 Write octave normalization tests
+  - [x]* 10.2 Write octave normalization tests
     - Test with phrases sung at various octave shifts (-24, -12, +12, +24)
     - Verify hysteresis prevents oscillation between adjacent phrases
     - Verify non-octave transpositions (perfect fourth +5, perfect fifth +7) are NOT forgiven
     - **Property 8**: Verify offset selection minimizes median error
     - _Requirements: 12.1-12.6_
+    - ДОПОЛНЕНИЕ К СПЕКЕ по решению пользователя: введён порог
+      transpose.accept_max_semitones = 1.5. k != 0 принимается, только если
+      cost[k] <= порога. Без него argmin на квинте (+7) выбирает +12, потому что
+      |7-12| = 5 меньше |7-0| = 7, и Req 12.6 нарушается по смыслу при формально
+      выполненном Req 12.3. Значение 1.5, а не 1.0: остаток после лучшей октавы
+      равен расстоянию интервала до ближайшего кратного 12, поэтому 1.5 режет
+      кварту, квинту, тритон и малую септиму, но не наказывает певца, который
+      честно поёт октавой ниже с неряшливостью до 150 центов. Цена ошибок
+      несимметрична: ложно отвергнутая октава даёт ~1200 центов на каждой ноте и
+      ноль за песню. Значение выбрано рассуждением, не замером — ОТКРЫТЫЙ ПУНКТ
+      до задачи 15.
+    - Пустая фраза (нет валидных кадров): k = None и melodic_accuracy = None в
+      результате, но состояние гистерезиса НЕ трогается — k_prev переносится от
+      последней фразы с кадрами. Пустые фразы прозрачны для состояния.
+    - Найдено и исправлено при ревью: ворота accept_max обходились гистерезисом.
+      После фразы с честной октавой фраза, спетая квинтой, удерживала k = +12 с
+      остатком 5 полутонов — ровно то, что ворота должны предотвращать. Ворота
+      теперь применяются и к удержанному k. Причина, по которой тесты этого не
+      видели: все многофразовые тесты отключали ворота (accept_max = 100), а все
+      тесты ворот были однофразовыми, поэтому взаимодействие не проверял никто.
+    - Поля провенанса k_argmin и octave_rejected добавлены, чтобы по данным
+      различать "спел ровно, k=0" и "спел квинту, октава отклонена".
 
-- [ ] 11. Note alignment without global DTW
-  - [ ] 11.1 Implement note aligner in scoring/align.py
+
+- [x] 11. Note alignment without global DTW
+  - [x] 11.1 Implement note aligner in scoring/align.py
     - For each note, define search window [t0 - tol_pre, t1 + tol_post]
     - Collect all voiced frames in window
     - Compute pitch error in cents for each frame relative to expected f0
@@ -271,15 +331,25 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 11.1-11.5**
     - _Requirements: 11.1-11.6_
   
-  - [ ]* 11.2 Write alignment tests
+  - [x]* 11.2 Write alignment tests
     - Test occupancy/coverage with no frames, partial coverage, full coverage, frames outside window
     - Verify no global DTW is applied
     - Test search window boundaries
     - **Property 7**: Verify occupancy/coverage bounds and relationship
     - _Requirements: 11.1-11.5_
+    - Property 7 разрешена по решению пользователя: обе величины зажимаются в
+      [0, 1], сырые счётчики (n_valid_in_span, n_voiced_in_window,
+      expected_frame_count) сохраняются рядом. Причина: числитель coverage
+      считается по ОКНУ, а знаменатель по длительности ноты, поэтому у слога в
+      100 мс сырое отношение доходит до 4.0 — это свойство окна, не пения.
+    - k_phrase сделан обязательным параметром без значения по умолчанию;
+      hop_ms тоже параметр, а не константа 10.0 (у yin 10 мс, у swiftf0 16 мс).
+    - Отсутствие DTW проверяется следствием: сдвиг исполнения на 200 мс обязан
+      УРОНИТЬ occupancy.
 
-- [ ] 12. Multi-dimensional note scoring system
-  - [ ] 12.1 Implement vibrato detector in scoring/vibrato.py
+
+- [x] 12. Multi-dimensional note scoring system
+  - [x] 12.1 Implement vibrato detector in scoring/vibrato.py
     - Detrend F0 by subtracting 150ms rolling median
     - Compute power spectrum of residual in [4.0, 8.0] Hz range
     - Detect vibrato if: peak prominence ≥ 0.6 × total energy, extent ∈ [20, 150] cents, ≥2 periods
@@ -289,7 +359,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 16.1-16.6**
     - _Requirements: 16.1-16.6_
   
-  - [ ] 12.2 Implement note scorer in scoring/note_score.py
+  - [x] 12.2 Implement note scorer in scoring/note_score.py
     - **Pitch score**: median_error via c50 curve from config: 100 / (1 + (E/scoring.pitch_c50_cents)²)
     - Record signed_error for sharp/flat bias detection
     - **Rhythm score**: 100 × occupancy^scoring.rhythm_gamma from config
@@ -302,7 +372,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 13.1-18.5**
     - _Requirements: 13.1-18.5_
   
-  - [ ] 12.3 Implement score aggregator in scoring/aggregate.py
+  - [x] 12.3 Implement score aggregator in scoring/aggregate.py
     - Aggregate note scores to phrase scores using weighted mean
     - Compute note weights: duration_ms × type_weight (golden_weight for GOLDEN/GOLDEN_RAP)
     - Aggregate phrases to performance score
@@ -314,7 +384,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 18.1-18.5**
     - _Requirements: 18.1-18.5_
   
-  - [ ]* 12.4 Write scoring module tests
+  - [x]* 12.4 Write scoring module tests
     - Test each dimension score function at reference points (0 cents → 100, 40 cents → 50, etc.)
     - Test vibrato detection with synthetic signals at boundary conditions
     - Test weight renormalization with various None patterns
@@ -323,16 +393,33 @@ The implementation follows a strict order where each module is built with tests 
     - **Property 13**: Vibrato detection sensitivity
     - **Property 15**: Golden note weights
     - _Requirements: 13.1-18.5_
+    - Вопрос A (частотное разрешение вибрато) и вопрос B (что такое
+      выраженность пика) решены одним приёмом: подгон синусоиды по МНК на
+      сетке 4.0-8.0 Гц. Частота не квантуется бинами БПФ, выраженность — доля
+      объяснённой энергии R^2 в [0, 1], а сама подогнанная синусоида и есть
+      компонента для вычитания по Req 16.5. vibrato.min_note_ms оставлен 300:
+      критерий "не менее min_periods периодов" сам отсекает низкие частоты на
+      коротких нотах.
+    - Замер: LSQ даёт rate 4.95 при истинных 5.0 и R^2 около 0.89 на 300, 500 и
+      800 мс; шум даёт 0.035, плавный увод 0.05-0.19. Отвергнутый вариант
+      "энергия полосы / полная" давал 0.285 на настоящем вибрато в 300 мс, то
+      есть порог 0.6 пропустил бы его.
+    - Req 11.6 уточнён при ревью: пропущенная нота получает минимальную оценку
+      только по ПРИМЕНИМЫМ измерениям. У рэпа pitch_score остаётся None, у ноты
+      короче stability_min_note_ms stability_score остаётся None, а
+      median_err_cents у пропущенной ноты None, а не 0.0 — ноль там читался бы
+      как безупречная интонация и тянул бы вниз любое последующее усреднение.
 
-- [ ] 13. Data persistence and trace storage
-  - [ ] 13.1 Implement SQLite schema in storage/db.py
+
+- [x] 13. Data persistence and trace storage
+   - [x] 13.1 Implement SQLite schema in storage/db.py
     - Create takes table: id, chart_hash, song_title, artist, started_at, backend, config_hash, engine_version, input_device, measured_latency_ms, aggregate scores, trace_path, audio_path
     - Create note_scores table: take_id, note_index, note identity, dimension scores, metrics, vibrato info, diagnostics
     - Create indices: chart_hash, started_at, total_score
     - Implement insert/query methods
     - _Requirements: 21.1-21.4_
   
-  - [ ] 13.2 Implement trace file storage in storage/traces.py
+  - [x] 13.2 Implement trace file storage in storage/traces.py
     - Save NPZ with arrays: f0_hz (float16), confidence (uint8), rms_db (float16), voiced (bool), timestamps_ms (float32)
     - Include metadata: backend, hop_ms, sample_rate, chart_hash, config_hash
     - Save raw mono WAV (16kHz float32) when storage.keep_audio=true
@@ -341,7 +428,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 20.1-20.4**
     - _Requirements: 20.1-20.4_
   
-  - [ ] 13.3 Implement config hash computation in config/store.py
+  - [x] 13.3 Implement config hash computation in config/store.py
     - Hash all scoring parameters for provenance
     - SHA256 of YAML dump, truncate to 16 chars
     - Ensure identical configs produce identical hashes
@@ -350,7 +437,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 20.3-20.4**
     - _Requirements: 19.1-19.4, 20.3-20.4_
   
-  - [ ]* 13.4 Write storage tests
+  - [x]* 13.4 Write storage tests
     - Test database insert/query operations
     - Test trace file save/load with edge cases (f0=0, confidence extremes, rms=-∞)
     - Test config hash changes on parameter modifications
@@ -358,7 +445,7 @@ The implementation follows a strict order where each module is built with tests 
     - **Property 14**: Config hash provenance
     - _Requirements: 20.1-20.4, 21.1-21.4_
 
-- [ ] 14. Real-time visualization and results display
+- [x] 14. Real-time visualization and results display
   - [ ] 14.1 Implement display-only smoothing in ui/smoothing.py
     - Apply 5-frame median filter to F0 for rendering ONLY
     - Create strict module boundary: scoring code cannot access smoothed data

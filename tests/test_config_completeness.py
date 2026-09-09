@@ -60,10 +60,17 @@ def test_config_pitch_section(default_config):
     pitch = default_config["pitch"]
     assert "backend" in pitch
     assert "fallback_backend" in pitch
-    assert pitch["backend"] == "swiftf0_onnx", "Default backend should be swiftf0_onnx per Req 25.6"
-    assert pitch["fallback_backend"] == "yin", (
-        "Fallback must be the backend that needs no model download (Req 6.11): "
-        "swiftf0 fetches its model once, and until then nothing else can run"
+    # Задача 8.4: основной бэкенд выбран по замеру (tools/diag_timbre.py,
+    # 33 замера 80..1000 Гц на трёх тембрах). Инвариант, который здесь
+    # сторожим, важнее конкретного имени: ОСНОВНОЙ бэкенд обязан работать
+    # без скачанной модели и без сети, иначе на чистой машине приложение
+    # стартует в нерабочем состоянии.
+    assert pitch["backend"] == "yin", (
+        "Основным должен быть бэкенд, которому не нужны ни модель, ни сеть; "
+        "swiftf0_onnx до скачивания модели просто недоступен"
+    )
+    assert pitch["fallback_backend"] in ("swiftf0_onnx", "rmvpe_onnx", "librosa_pyin"), (
+        f"неизвестный запасной бэкенд: {pitch['fallback_backend']!r}"
     )
     for key in ("yin_frame_length", "yin_hop_size", "yin_threshold"):
         assert key in pitch, f"Missing pitch.{key}"
@@ -111,9 +118,12 @@ def test_config_alignment_section(default_config):
 
 
 def test_config_transpose_section(default_config):
-    """Verify transpose section has required keys (Req 12.1)."""
+    """Verify transpose section has required keys (Req 12.1, 12.6)."""
     transpose = default_config["transpose"]
     assert "hysteresis_semitones" in transpose
+    assert "accept_max_semitones" in transpose
+    assert isinstance(transpose["accept_max_semitones"], (int, float))
+    assert transpose["accept_max_semitones"] > 0
 
 
 def test_config_vibrato_section(default_config):
@@ -204,3 +214,92 @@ def test_octave_window_can_span_the_longest_repairable_slip(default_config):
     longest_run = octave["max_jump_duration_ms"] / hop_ms
     assert octave["max_lookahead_frames"] >= 1
     assert longest_run >= 1, "max_jump_duration_ms is shorter than one frame"
+
+
+# ---------------------------------------------------------------------------
+# Property 14: Hash properties
+# ---------------------------------------------------------------------------
+
+def test_hash_of_identical_configs_is_equal(default_config):
+    """Same config mapping always produces the same hash."""
+    from singer.config.store import ConfigStore
+    h1 = ConfigStore.hash_of(default_config)
+    h2 = ConfigStore.hash_of(default_config)
+    assert h1 == h2
+
+
+def test_different_configs_have_different_hashes(default_config):
+    """Two different configs must produce different hashes."""
+    from singer.config.store import ConfigStore
+    h1 = ConfigStore.hash_of(default_config)
+    modified = dict(default_config)
+    modified["audio"]["sample_rate"] = 44100
+    h2 = ConfigStore.hash_of(modified)
+    assert h1 != h2
+
+
+def test_hash_changes_with_any_leaf_parameter(default_config):
+    """Changing any leaf value in the config tree changes the hash.
+
+    Programmatically walks all leaf nodes, changes each one by 1
+    (or appends a character for strings/lists), and verifies the hash
+    differs.  This catches cases where a whole section is omitted
+    from the YAML dump.
+    """
+    from singer.config.store import ConfigStore
+    import copy
+
+    original_hash = ConfigStore.hash_of(default_config)
+
+    def _walk_and_mutate(mapping: dict, path: str = "") -> bool:
+        """Recursively walk leaf nodes, mutate each, check hash changes."""
+        found = False
+        for key in list(mapping.keys()):
+            value = mapping[key]
+            if isinstance(value, dict):
+                if _walk_and_mutate(value, f"{path}.{key}"):
+                    found = True
+            else:
+                # Mutate this leaf
+                mutated = copy.deepcopy(mapping)
+                if isinstance(value, str):
+                    mutated[key] = value + "_mutated"
+                elif isinstance(value, bool):
+                    mutated[key] = not value
+                elif isinstance(value, (int, float)):
+                    mutated[key] = value + 1 if value != 0 else 1
+                elif isinstance(value, list):
+                    mutated[key] = list(value) + ["_mutated"]
+                else:
+                    mutated[key] = str(value) + "_mutated"
+                new_hash = ConfigStore.hash_of(mutated)
+                assert new_hash != original_hash, (
+                    f"Hash unchanged after mutating {path}.{key}: "
+                    f"{type(value).__name__} = {value!r}"
+                )
+                found = True
+        return found
+
+    leaves_mutated = _walk_and_mutate(default_config)
+    assert leaves_mutated, "No leaf nodes found to test"
+
+
+def test_hash_independent_of_key_order(default_config):
+    """yaml.dump with sort_keys=True means key order doesn't affect hash.
+
+    Two dicts with identical values but different insertion orders
+    must produce the same hash because sort_keys=True.
+    """
+    from singer.config.store import ConfigStore
+    import copy
+
+    h1 = ConfigStore.hash_of(default_config)
+    # Rebuild with reversed key order
+    def _reorder(d: dict) -> dict:
+        return {k: _reorder(v) if isinstance(v, dict) else v
+                for k, v in reversed(list(d.items()))}
+    reordered = _reorder(default_config)
+    h2 = ConfigStore.hash_of(reordered)
+    assert h1 == h2, (
+        "Hash should be identical regardless of key order"
+    )

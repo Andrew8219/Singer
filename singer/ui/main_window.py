@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -30,7 +31,9 @@ from singer.audio.player import AudioLoadError, AudioPlayer
 from singer.chart.model import Chart
 from singer.chart.ultrastar import UltraStarParser
 from singer.config.store import ConfigStore
-from singer.ui.pianoroll import PianoRoll
+from singer.ui.pianoroll import LiveFrame, PianoRoll
+from singer.ui.results import ResultsScreen, format_score
+from singer.ui.smoothing import MedianFilter5, DISPLAY_DELAY_MS
 
 logger = logging.getLogger(__name__)
 
@@ -392,6 +395,16 @@ class MainWindow(QMainWindow):
         # into config/default.yaml as ui.display_offset_ms.
         self.display_offset_ms = float(_load_display_offset())
 
+        # Live F0 display: raw frames + display-only median filter
+        self._median_filter = MedianFilter5()
+        self._raw_live_frames: list[LiveFrame] = []
+        self._display_live_frames: list[LiveFrame] = []
+        self._live_k_phrase = 0
+
+        # Results screen
+        self._results_screen: ResultsScreen | None = None
+        self._showing_results = False
+
         self.roll = PianoRoll(self)
         self.status = QLabel("Открой чарт: Файл → Открыть чарт (.txt)")
         self.status.setContentsMargins(8, 0, 8, 0)
@@ -461,6 +474,9 @@ class MainWindow(QMainWindow):
             shortcut.activated.connect(lambda d=delta: self._nudge_offset(d))
         reset = QShortcut(QKeySequence("\\"), self)
         reset.activated.connect(lambda: self._nudge_offset(-self.display_offset_ms))
+        # Toggle results screen
+        results_shortcut = QShortcut(QKeySequence("R"), self)
+        results_shortcut.activated.connect(self._toggle_results)
 
     def _nudge_offset(self, delta_ms: float) -> None:
         self.display_offset_ms = round(self.display_offset_ms + delta_ms, 1)
@@ -643,6 +659,54 @@ class MainWindow(QMainWindow):
         self._seeking = False
         if self.player.is_loaded:
             self.player.seek(self.seek.value() / 1000.0 * self.player.duration_ms)
+
+    # ---- live audio ----------------------------------------------------
+
+    def on_live_frame(self, song_time_ms: float, f0_hz: float,
+                      voiced: bool, k_phrase: int = 0) -> None:
+        """Receive a live pitch frame from the microphone.
+
+        Applies display-only median filtering and sends to the
+        piano roll.  Does NOT pass data to the scorer.
+
+        Parameters
+        ----------
+        song_time_ms : float
+            Song time of the frame, already compensated for
+            input latency by InputStream.
+        f0_hz : float
+            Estimated fundamental frequency (0.0 if unvoiced).
+        voiced : bool
+            Whether the frame is voiced.
+        k_phrase : int
+            Octave correction for the current phrase.
+        """
+        self._live_k_phrase = k_phrase
+        if voiced and f0_hz > 0:
+            self._raw_live_frames.append(
+                LiveFrame(song_time_ms, f0_hz, voiced)
+            )
+        else:
+            self._raw_live_frames.append(
+                LiveFrame(song_time_ms, 0.0, False)
+            )
+        # Apply display-only median filter
+        if self._raw_live_frames:
+            f0_vals = np.array([lf.f0_hz for lf in self._raw_live_frames])
+            smoothed = smooth_f0(f0_vals)
+            self._display_live_frames = [
+                LiveFrame(lf.song_time_ms, float(s), lf.voiced)
+                for lf, s in zip(self._raw_live_frames, smoothed)
+            ]
+        self.roll.set_live_data(self._display_live_frames, k_phrase)
+
+    def _toggle_results(self) -> None:
+        """Show/hide the results screen."""
+        self._showing_results = not self._showing_results
+        if self._showing_results and self._results_screen is None:
+            self._results_screen = ResultsScreen()
+        if self._results_screen:
+            self._results_screen.toggle()
 
     # ---- frame ---------------------------------------------------------
 

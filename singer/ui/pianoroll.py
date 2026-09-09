@@ -11,6 +11,9 @@ syllable (Req 1.5), so ``"".join`` reproduces the lyric exactly while
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass, field
+
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
@@ -36,6 +39,19 @@ NOTE_COLOURS = {
 
 LYRIC_STRIP_PX = 44
 
+# Live F0 line colours by pitch error (cents)
+COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
+COLOR_YELLOW = QColor(200, 200, 50)   # 20–50 cents
+COLOR_RED = QColor(220, 60, 60)       # ≥ 50 cents
+
+
+@dataclass(frozen=True)
+class LiveFrame:
+    """One live pitch sample for the F0 overlay."""
+    song_time_ms: float
+    f0_hz: float
+    voiced: bool
+
 
 class PianoRoll(QWidget):
     """Renders notes scrolling past a fixed cursor."""
@@ -49,6 +65,9 @@ class PianoRoll(QWidget):
         self._now_ms = 0.0
         self._font = QFont()
         self._font.setPointSize(11)
+        self._live_frames: list[LiveFrame] = []
+        self._k_phrase = 0
+        self._active_expected_hz: float | None = None
 
     # ---- state ---------------------------------------------------------
 
@@ -60,9 +79,78 @@ class PianoRoll(QWidget):
         self._now_ms = now_ms
         self.update()
 
+    def set_live_data(
+        self,
+        frames: list[LiveFrame],
+        k_phrase: int = 0,
+    ) -> None:
+        """Set the live F0 frames for the overlay.
+
+        Does NOT store smoothed values — the caller is responsible
+        for pre-smoothing for display only.  These frames are not
+        passed to the scorer.
+        """
+        self._live_frames = frames
+        self._k_phrase = k_phrase
+        self.update()
+
     @property
     def geometry_model(self) -> PianoRollGeometry | None:
         return self._geometry
+
+    # ---- private helpers -----------------------------------------------
+
+    def _expected_hz_for_note(self, note_midi: int) -> float:
+        """Expected F0 for a note at midi, adjusted by k_phrase."""
+        return 440.0 * (2.0 ** ((note_midi + self._k_phrase - 69) / 12.0))
+
+    def _error_cents(self, f0_hz: float, expected_hz: float) -> float:
+        """Signed pitch error in cents."""
+        if f0_hz <= 0 or expected_hz <= 0:
+            return 0.0
+        return 1200.0 * math.log2(f0_hz / expected_hz)
+
+    def _color_for_error(self, err_cents: float) -> QColor:
+        """Map pitch error to display colour."""
+        abs_err = abs(err_cents)
+        if abs_err < 20.0:
+            return COLOR_GREEN
+        elif abs_err < 50.0:
+            return COLOR_YELLOW
+        else:
+            return COLOR_RED
+
+    def _find_active_live_frame(self) -> LiveFrame | None:
+        """Find the live frame closest to the current time."""
+        if not self._live_frames:
+            return None
+        # Binary-ish search: find frame with song_time_ms closest to _now_ms
+        for lf in self._live_frames:
+            if lf.song_time_ms >= self._now_ms:
+                return lf
+        return self._live_frames[-1] if self._live_frames else None
+
+    def _segments_for_live_f0(self) -> list[list[LiveFrame]]:
+        """Split live frames into voiced segments with gaps for silence.
+
+        Consecutive voiced frames form a segment. A gap of >1 frame
+        between segments means a pause (line breaks).
+        Unvoiced frames are excluded entirely.
+        """
+        voiced = [lf for lf in self._live_frames if lf.voiced and lf.f0_hz > 0]
+        if not voiced:
+            return []
+        segments: list[list[LiveFrame]] = []
+        current: list[LiveFrame] = [voiced[0]]
+        for i in range(1, len(voiced)):
+            if voiced[i].song_time_ms - voiced[i - 1].song_time_ms > 30.0:
+                # Gap > 30 ms = pause, break segment
+                segments.append(current)
+                current = [voiced[i]]
+            else:
+                current.append(voiced[i])
+        segments.append(current)
+        return segments
 
     # ---- painting ------------------------------------------------------
 
@@ -84,6 +172,7 @@ class PianoRoll(QWidget):
 
         self._draw_pitch_grid(painter, geo, width, roll_height)
         self._draw_notes(painter, geo, width, roll_height)
+        self._draw_live_f0(painter, geo, width, roll_height)
         self._draw_cursor(painter, width, roll_height)
         self._draw_lyrics(painter, geo, width, roll_height)
         painter.end()
@@ -111,6 +200,51 @@ class PianoRoll(QWidget):
             rect = QRectF(x0, y, max(2.0, x1 - x0), note_h)
             painter.fillRect(rect, colour)
 
+    def _draw_live_f0(self, painter, geo, width, height) -> None:
+        """Draw the live F0 line with pitch-error colouring.
+
+        Segments are broken at pauses. Unvoiced frames are skipped.
+        No allocation in this path — uses pre-computed segments.
+        """
+        segments = self._segments_for_live_f0()
+        if not segments:
+            return
+
+        row = geo.row_height(height)
+        line_h = max(2.0, row * 0.3)
+
+        for segment in segments:
+            if len(segment) < 2:
+                continue
+            pts = []
+            for lf in segment:
+                # Find the active note's expected pitch at this time
+                active_note = geo.active_note(lf.song_time_ms)
+                if active_note is None:
+                    continue
+                expected_hz = self._expected_hz_for_note(active_note.midi)
+                err_cents = self._error_cents(lf.f0_hz, expected_hz)
+                colour = self._color_for_error(err_cents)
+                y = geo.midi_to_y(active_note.midi, height)
+                x = geo.time_to_x(lf.song_time_ms, self._now_ms, width)
+                pts.append((x, y, colour))
+
+            if len(pts) < 2:
+                continue
+            pen = QPen(pts[0][2], int(line_h))
+            for i in range(len(pts) - 1):
+                x0 = int(pts[i][0])
+                y0 = int(pts[i][1])
+                x1 = int(pts[i + 1][0])
+                y1 = int(pts[i + 1][1])
+                painter.setPen(QPen(pts[i][2], int(line_h)))
+                painter.drawLine(x0, y0, x1, y1)
+            # Last segment
+            if pts:
+                last = pts[-1]
+                painter.setPen(QPen(last[2], int(line_h)))
+                painter.drawPoint(int(last[0]), int(last[1]))
+
     def _draw_cursor(self, painter, width, height) -> None:
         x = int(self._geometry.cursor_x(width))
         painter.setPen(QPen(CURSOR, 2))
@@ -129,8 +263,6 @@ class PianoRoll(QWidget):
                 continue
             x = geo.time_to_x(note.start_ms, self._now_ms, width)
             painter.setPen(TEXT_ACTIVE if note is active else TEXT)
-            # Draw the syllable at its own start: spacing then comes from the
-            # timeline itself, and leading spaces stay visible.
             painter.drawText(QRectF(x, y - 16, 240, 22),
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                              note.text)

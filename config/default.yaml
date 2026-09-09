@@ -14,8 +14,18 @@ leakage:
   test_tone_level_db: -20.0
 
 pitch:
-  backend: swiftf0_onnx        # primary; its model is fetched once, then works offline
-  fallback_backend: yin        # no model, no network: usable before the first download
+  # Решение задачи 8.4, принято по замеру tools/diag_timbre.py (33 замера:
+  # 80..1000 Гц x {синус, пила, гласная}). yin: 33/33 в пределах 5 центов.
+  # swiftf0_onnx: 7/11 на синусе, 10/11 на пиле и гласной, и УВЕРЕННЫЕ
+  # октавные срывы, меняющие направление с тембром (120 Гц синус — октава
+  # вниз, 800 Гц пила — октава вверх). Неверная октава с confidence ~1.0
+  # проходит VoicingGate и не чинится OctaveCorrector: его окно 2 кадра, а
+  # срыв держится всю ноту.
+  backend: yin                 # no model, no network: работает офлайн из коробки
+  # swiftf0_onnx честно выигрывает по устойчивости к шуму (5.1% октавных при
+  # SNR 5 дБ против 47.6% у yin) и по латентности — держим запасным и как
+  # кандидата на будущий гибрид, но модель качается только с подтверждения.
+  fallback_backend: swiftf0_onnx
   yin_frame_length: 1024       # 64 ms at 16 kHz; holds >2 periods of f0_min
   yin_hop_size: 160            # 10 ms at 16 kHz
   yin_threshold: 0.15          # YIN absolute threshold on the normalised difference
@@ -50,6 +60,13 @@ alignment:
 
 transpose:
   hysteresis_semitones: 0.35
+  # Req 12.6 + дополнение пользователя: k != 0 принимается, только если медианная
+  # ошибка после транспозиции не превышает порог. Защищает от случая, когда
+  # неоктавный интервал (квинта +7, кварта +5, малая септима +2) по формальному
+  # argmin оказывается ближе к соседней октаве, чем к 0. Значение 1.5 выбрано
+  # рассуждением, а не замером: ТРЕБУЕТ ПЕРЕПРОВЕРКИ на реальных исполнениях
+  # после появления задачи 15 (end-to-end валидация). — Открытый пункт.
+  accept_max_semitones: 1.5
 
 vibrato:
   min_note_ms: 300.0
@@ -77,11 +94,18 @@ scoring:
     stability: 0.20
 
 models:
+  # Скачивание НИКОГДА не происходит само (Req 6.6): url здесь — это адрес,
+  # который пользователь подтверждает вручную, а не разрешение качать.
   swiftf0_onnx:
-    url: ""
+    # lars76/swift-f0, лицензия MIT. Контракт входа/выхода НЕ ПРОВЕРЕН на
+    # реальном файле — до первой успешной сверки цифрам этого бэкенда верить
+    # нельзя (см. _validate_looks_like_hz в pitch/backend_extra.py).
+    url: "https://raw.githubusercontent.com/lars76/swift-f0/main/swift_f0/model.onnx"
     filename: swiftf0.onnx
   rmvpe_onnx:
-    url: ""
+    # Веса из lj1995/VoiceConversionWebUI (RVC). Лицензия весов отдельно НЕ
+    # подтверждена — перед любым распространением приложения проверить.
+    url: "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx"
     filename: rmvpe.onnx
   cache_dir: ~/.cache/singer/models
 
