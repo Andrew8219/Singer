@@ -14,14 +14,31 @@ from __future__ import annotations
 import pytest
 
 from singer.scoring.aggregate import PerformanceScore, PhraseScore
+from singer.scoring.align import NoteAlignment
 from singer.scoring.note_score import NoteScore
+from singer.chart.model import Note, NoteType
 from singer.ui.results import (
     build_note_rows,
     describe_bias,
     format_score,
     format_cents,
+    format_vibrato,
     none_vs_zero_demo,
 )
+
+
+def _make_note() -> Note:
+    return Note(
+        type=NoteType.NORMAL, start_beat=0, length_beats=1,
+        pitch=9, text="la", start_ms=0.0, end_ms=500.0,
+        midi=69, is_scored=True, is_pitched=True, weight=500.0,
+    )
+
+
+def _make_alignment(*, missed: bool = False) -> NoteAlignment:
+    return NoteAlignment(
+        note_index=0, note=_make_note(), missed=missed,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -96,8 +113,8 @@ def test_note_rows_preserve_none_vs_zero():
                               duration_score=100.0, stability_score=0.0,
                               signed_error_cents=0.0)
 
-    rows_none = build_note_rows([0], [ns_none_pitch])
-    rows_zero = build_note_rows([0], [ns_zero_pitch])
+    rows_none = build_note_rows([0], [ns_none_pitch], [_make_alignment()])
+    rows_zero = build_note_rows([0], [ns_zero_pitch], [_make_alignment()])
 
     # None → "—", 0.0 → "0.0"
     assert rows_none[0].pitch_display == "—"
@@ -113,7 +130,7 @@ def test_rap_note_has_dash_for_pitch():
     ns = NoteScore(pitch_score=None, rhythm_score=80.0,
                    duration_score=100.0, stability_score=None,
                    signed_error_cents=None, final_score=88.0)
-    rows = build_note_rows([0], [ns])
+    rows = build_note_rows([0], [ns], [_make_alignment()])
     assert rows[0].pitch_display == "—"
     assert rows[0].rhythm_display == "80.0"  # rhythm still shown
     assert rows[0].stability_display == "—"
@@ -124,8 +141,50 @@ def test_missed_note_marked():
     ns = NoteScore(pitch_score=0.0, rhythm_score=0.0,
                    duration_score=0.0, stability_score=0.0,
                    signed_error_cents=None, median_err_cents=None)
-    rows = build_note_rows([0], [ns])
+    rows = build_note_rows([0], [ns], [_make_alignment(missed=True)])
     assert rows[0].missed is True
+
+
+def test_missed_rap_note_marked_missed():
+    """A missed RAP note is marked as missed.
+
+    Regression: ``missed`` used to be guessed from the value pattern
+    (pitch_score == 0.0 with no error statistics), but a missed rap
+    note has pitch_score=None — the pattern missed it.  It now comes
+    from the alignment flag.
+    """
+    ns = NoteScore(pitch_score=None, rhythm_score=0.0,
+                   duration_score=0.0, stability_score=None,
+                   signed_error_cents=None, median_err_cents=None,
+                   final_score=0.0)
+    rows = build_note_rows([0], [ns], [_make_alignment(missed=True)])
+    assert rows[0].missed is True
+
+    rows_sung = build_note_rows([0], [ns], [_make_alignment(missed=False)])
+    assert rows_sung[0].missed is False
+
+
+def test_vibrato_display_from_detection_not_stability():
+    """The vibrato column shows the recorded outcome with rate/extent.
+
+    Regression: it used to show "да" whenever stability_score was set.
+    A flat note with a computed stability must show "нет".
+    """
+    assert format_vibrato(False, None, None) == "нет"
+
+    ns_flat = NoteScore(pitch_score=80.0, rhythm_score=100.0,
+                        duration_score=100.0, stability_score=85.0,
+                        vibrato_detected=False,
+                        vibrato_rate_hz=None, vibrato_extent_cents=None)
+    rows = build_note_rows([0], [ns_flat], [_make_alignment()])
+    assert rows[0].vibrato_display == "нет"
+
+    ns_vib = NoteScore(pitch_score=80.0, rhythm_score=100.0,
+                       duration_score=100.0, stability_score=95.0,
+                       vibrato_detected=True,
+                       vibrato_rate_hz=6.0, vibrato_extent_cents=60.0)
+    rows = build_note_rows([0], [ns_vib], [_make_alignment()])
+    assert rows[0].vibrato_display == "да (6.0 Гц, 60.0 ц)"
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +221,7 @@ def test_table_none_and_zero_together():
     ns = NoteScore(pitch_score=None, rhythm_score=0.0,
                    duration_score=None, stability_score=None,
                    signed_error_cents=0.0)
-    rows = build_note_rows([0], [ns])
+    rows = build_note_rows([0], [ns], [_make_alignment()])
     assert rows[0].pitch_display == "—"      # not applicable
     assert rows[0].rhythm_display == "0.0"   # measured, bad
     assert rows[0].duration_display == "—"   # not applicable

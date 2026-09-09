@@ -14,6 +14,7 @@ from typing import Any
 
 from singer.chart.model import Note
 from singer.scoring.aggregate import PerformanceScore, PhraseScore
+from singer.scoring.align import NoteAlignment
 from singer.scoring.note_score import NoteScore
 
 
@@ -100,6 +101,51 @@ class PerformanceDB:
     def conn(self) -> _sqlite3.Connection:
         return self._conn
 
+    def _insert_note_row(
+        self,
+        cur: _sqlite3.Cursor,
+        take_id: int,
+        note_index: int,
+        alignment: NoteAlignment,
+        ns: NoteScore,
+    ) -> None:
+        """Insert one note_scores row from the real alignment + score.
+
+        Every column is copied verbatim from its source — nothing is
+        derived from anything else:
+
+        * note identity (``note_type``) and the alignment metrics
+          (``n_valid_frames``, ``n_voiced_frames``, ``occupancy``,
+          ``coverage``, ``missed``) come from ``NoteAlignment``;
+        * the dimensions and the vibrato outcome (``detected_vibrato``,
+          ``vibrato_rate_hz``, ``vibrato_extent_cents``) come from
+          ``NoteScore`` (Req 16.6 fields).
+
+        ``None`` is stored as SQL NULL, never as 0.
+        """
+        cur.execute(
+            "INSERT INTO note_scores ("
+            "take_id, note_index, note_type, "
+            "pitch_score, rhythm_score, duration_score, stability_score, "
+            "signed_error_cents, median_err_cents, actual_duration_ms, "
+            "onset_error_ms, final_score, "
+            "detected_vibrato, vibrato_rate_hz, vibrato_extent_cents, "
+            "n_valid_frames, n_voiced_frames, occupancy, coverage, missed"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                take_id, note_index, alignment.note.type.value,
+                ns.pitch_score, ns.rhythm_score, ns.duration_score,
+                ns.stability_score, ns.signed_error_cents,
+                ns.median_err_cents, ns.actual_duration_ms,
+                ns.onset_error_ms, ns.final_score,
+                1 if ns.vibrato_detected else 0,
+                ns.vibrato_rate_hz, ns.vibrato_extent_cents,
+                alignment.n_valid_in_span, alignment.n_voiced_in_window,
+                alignment.occupancy, alignment.coverage,
+                1 if alignment.missed else 0,
+            ),
+        )
+
     def insert_take(
         self,
         *,
@@ -115,9 +161,12 @@ class PerformanceDB:
         trace_path: str | None,
         audio_path: str | None,
         performance: PerformanceScore,
-        note_scores: list[tuple[int, NoteScore]],
+        note_scores: list[tuple[int, NoteAlignment, NoteScore]],
     ) -> int:
         """Insert one take with all note scores in a single transaction.
+
+        ``note_scores`` pairs each stored index with the note's alignment
+        (identity + metrics) and its score (dimensions + vibrato outcome).
 
         Raises on any failure — the entire take is atomic.
         Returns the inserted take ``id``.
@@ -144,26 +193,8 @@ class PerformanceDB:
                 ),
             )
             take_id = cur.lastrowid
-            for note_index, ns in note_scores:
-                cur.execute(
-                    "INSERT INTO note_scores ("
-                    "take_id, note_index, note_type, "
-                    "pitch_score, rhythm_score, duration_score, stability_score, "
-                    "signed_error_cents, median_err_cents, actual_duration_ms, "
-                    "onset_error_ms, final_score, "
-                    "detected_vibrato, vibrato_rate_hz, vibrato_extent_cents, "
-                    "n_valid_frames, n_voiced_frames, occupancy, coverage, missed"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        take_id, note_index, "N",
-                        ns.pitch_score, ns.rhythm_score, ns.duration_score,
-                        ns.stability_score, ns.signed_error_cents,
-                        ns.median_err_cents, ns.actual_duration_ms,
-                        ns.onset_error_ms, ns.final_score,
-                        1 if ns.stability_score is not None else 0,
-                        None, None, None, None, None, None, 0,
-                    ),
-                )
+            for note_index, alignment, ns in note_scores:
+                self._insert_note_row(cur, take_id, note_index, alignment, ns)
             self._conn.commit()
             return take_id
         except Exception:
@@ -185,9 +216,9 @@ class PerformanceDB:
         trace_path: str | None,
         audio_path: str | None,
         performance: PerformanceScore,
-        note_scores: list[tuple[int, NoteScore]],
+        note_scores: list[tuple[int, NoteAlignment, NoteScore]],
     ) -> int:
-        """Insert a flat list of (note_index, NoteScore) pairs.
+        """Insert a flat list of (note_index, alignment, NoteScore) triples.
 
         Simpler API for callers that don't have phrase structure.
         Inserts one take with all note scores in a single transaction.
@@ -214,26 +245,8 @@ class PerformanceDB:
                 ),
             )
             take_id = cur.lastrowid
-            for note_index, ns in note_scores:
-                cur.execute(
-                    "INSERT INTO note_scores ("
-                    "take_id, note_index, note_type, "
-                    "pitch_score, rhythm_score, duration_score, stability_score, "
-                    "signed_error_cents, median_err_cents, actual_duration_ms, "
-                    "onset_error_ms, final_score, "
-                    "detected_vibrato, vibrato_rate_hz, vibrato_extent_cents, "
-                    "n_valid_frames, n_voiced_frames, occupancy, coverage, missed"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        take_id, note_index, "N",
-                        ns.pitch_score, ns.rhythm_score, ns.duration_score,
-                        ns.stability_score, ns.signed_error_cents,
-                        ns.median_err_cents, ns.actual_duration_ms,
-                        ns.onset_error_ms, ns.final_score,
-                        1 if ns.stability_score is not None else 0,
-                        None, None, None, None, None, None, 0,
-                    ),
-                )
+            for note_index, alignment, ns in note_scores:
+                self._insert_note_row(cur, take_id, note_index, alignment, ns)
             self._conn.commit()
             return take_id
         except Exception:

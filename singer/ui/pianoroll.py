@@ -53,10 +53,41 @@ class LiveFrame:
     voiced: bool
 
 
+def segment_live_frames(
+    frames: list[LiveFrame],
+    *,
+    hop_ms: float,
+    gap_hops: int,
+) -> list[list[LiveFrame]]:
+    """Split live frames into voiced segments, breaking at pauses.
+
+    Consecutive voiced frames form a segment.  A gap longer than
+    ``gap_hops`` pitch frames (``gap_hops * hop_ms`` in ms) means a
+    pause and breaks the line.  Counting in frames — not in ms —
+    keeps the rule correct when the backend hop changes (yin 10 ms
+    vs swiftf0_onnx 16 ms).  Unvoiced frames are excluded entirely.
+    """
+    voiced = [lf for lf in frames if lf.voiced and lf.f0_hz > 0]
+    if not voiced:
+        return []
+    gap_threshold_ms = gap_hops * hop_ms
+    segments: list[list[LiveFrame]] = []
+    current: list[LiveFrame] = [voiced[0]]
+    for i in range(1, len(voiced)):
+        if voiced[i].song_time_ms - voiced[i - 1].song_time_ms > gap_threshold_ms:
+            segments.append(current)
+            current = [voiced[i]]
+        else:
+            current.append(voiced[i])
+    segments.append(current)
+    return segments
+
+
 class PianoRoll(QWidget):
     """Renders notes scrolling past a fixed cursor."""
 
-    def __init__(self, parent: QWidget | None = None, config: ViewConfig | None = None):
+    def __init__(self, parent: QWidget | None = None, config: ViewConfig | None = None,
+                 *, hop_ms: float = 10.0, live_gap_hops: int = 3):
         super().__init__(parent)
         self.setMinimumSize(640, 320)
         self.setAutoFillBackground(False)
@@ -68,6 +99,11 @@ class PianoRoll(QWidget):
         self._live_frames: list[LiveFrame] = []
         self._k_phrase = 0
         self._active_expected_hz: float | None = None
+        # Frame spacing of the pitch backend driving the overlay
+        # (yin: 10 ms).  The pause gap is counted in frames
+        # (ui.live_gap_hops), never in hard-coded ms.
+        self._hop_ms = float(hop_ms)
+        self._live_gap_hops = int(live_gap_hops)
 
     # ---- state ---------------------------------------------------------
 
@@ -131,26 +167,12 @@ class PianoRoll(QWidget):
         return self._live_frames[-1] if self._live_frames else None
 
     def _segments_for_live_f0(self) -> list[list[LiveFrame]]:
-        """Split live frames into voiced segments with gaps for silence.
-
-        Consecutive voiced frames form a segment. A gap of >1 frame
-        between segments means a pause (line breaks).
-        Unvoiced frames are excluded entirely.
-        """
-        voiced = [lf for lf in self._live_frames if lf.voiced and lf.f0_hz > 0]
-        if not voiced:
-            return []
-        segments: list[list[LiveFrame]] = []
-        current: list[LiveFrame] = [voiced[0]]
-        for i in range(1, len(voiced)):
-            if voiced[i].song_time_ms - voiced[i - 1].song_time_ms > 30.0:
-                # Gap > 30 ms = pause, break segment
-                segments.append(current)
-                current = [voiced[i]]
-            else:
-                current.append(voiced[i])
-        segments.append(current)
-        return segments
+        """Split live frames into voiced segments with gaps for silence."""
+        return segment_live_frames(
+            self._live_frames,
+            hop_ms=self._hop_ms,
+            gap_hops=self._live_gap_hops,
+        )
 
     # ---- painting ------------------------------------------------------
 

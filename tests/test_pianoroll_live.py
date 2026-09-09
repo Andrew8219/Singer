@@ -168,7 +168,7 @@ def test_k_phrase_affects_color():
 
 def test_line_breaks_in_pause():
     """Between two notes with a pause, the line should break."""
-    from singer.ui.pianoroll import LiveFrame
+    from singer.ui.pianoroll import segment_live_frames
 
     frames = [
         LiveFrame(song_time_ms=1000.0, f0_hz=440.0, voiced=True),
@@ -177,18 +177,47 @@ def test_line_breaks_in_pause():
         LiveFrame(song_time_ms=2000.0, f0_hz=440.0, voiced=True),
         LiveFrame(song_time_ms=2010.0, f0_hz=440.0, voiced=True),
     ]
-    voiced = [f for f in frames if f.voiced and f.f0_hz > 0]
-    segments: list = []
-    if voiced:
-        current = [voiced[0]]
-        for i in range(1, len(voiced)):
-            if voiced[i].song_time_ms - voiced[i - 1].song_time_ms > 30.0:
-                segments.append(current)
-                current = [voiced[i]]
-            else:
-                current.append(voiced[i])
-        segments.append(current)
+    segments = segment_live_frames(frames, hop_ms=10.0, gap_hops=3)
     assert len(segments) == 2
+
+
+def test_gap_threshold_counts_frames_not_ms():
+    """At a 16 ms hop, a 2-frame gap (32 ms) must NOT break the line.
+
+    Regression: the threshold used to be a hard-coded 30.0 ms, which
+    is less than two frames at the swiftf0_onnx hop and broke the
+    line on a single dropped frame.  Counting in frames keeps the
+    rule correct across backends.
+    """
+    from singer.ui.pianoroll import segment_live_frames
+
+    connected = [
+        LiveFrame(song_time_ms=0.0, f0_hz=440.0, voiced=True),
+        LiveFrame(song_time_ms=16.0, f0_hz=440.0, voiced=True),
+        # 32 ms gap = 2 hops < 3-hop threshold (48 ms): one segment
+        LiveFrame(song_time_ms=48.0, f0_hz=440.0, voiced=True),
+    ]
+    assert len(segment_live_frames(connected, hop_ms=16.0, gap_hops=3)) == 1
+
+    broken = [
+        LiveFrame(song_time_ms=0.0, f0_hz=440.0, voiced=True),
+        # 64 ms gap = 4 hops > 3-hop threshold: two segments
+        LiveFrame(song_time_ms=64.0, f0_hz=440.0, voiced=True),
+    ]
+    assert len(segment_live_frames(broken, hop_ms=16.0, gap_hops=3)) == 2
+
+
+def test_live_gap_hops_in_config():
+    """ui.live_gap_hops exists in config/default.yaml.
+
+    The pause rule must come from config (in frames), not from a
+    hard-coded millisecond constant in the widget.
+    """
+    import yaml
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "config" / "default.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    assert (data.get("ui") or {}).get("live_gap_hops") == 3
 
 
 # ---------------------------------------------------------------------------
@@ -197,16 +226,17 @@ def test_line_breaks_in_pause():
 
 def test_unvoiced_frames_not_drawn():
     """Unvoiced frames are excluded from the drawn line."""
-    from singer.ui.pianoroll import LiveFrame
+    from singer.ui.pianoroll import segment_live_frames
 
     frames = [
         LiveFrame(song_time_ms=1000.0, f0_hz=440.0, voiced=True),
         LiveFrame(song_time_ms=1010.0, f0_hz=0.0, voiced=False),
         LiveFrame(song_time_ms=1020.0, f0_hz=440.0, voiced=True),
     ]
-    voiced = [f for f in frames if f.voiced and f.f0_hz > 0]
-    assert len(voiced) == 2
-    assert all(f.voiced for f in voiced)
+    segments = segment_live_frames(frames, hop_ms=10.0, gap_hops=3)
+    assert len(segments) == 1
+    assert len(segments[0]) == 2
+    assert all(f.voiced for f in segments[0])
 
 
 # ---------------------------------------------------------------------------

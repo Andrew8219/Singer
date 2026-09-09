@@ -22,6 +22,7 @@ import pytest
 
 from singer.chart.model import Note, NoteType
 from singer.scoring.aggregate import PerformanceScore, PhraseScore
+from singer.scoring.align import NoteAlignment
 from singer.scoring.note_score import NoteScore
 from singer.storage.db import PerformanceDB
 
@@ -49,9 +50,12 @@ def _make_note(
     *,
     scored: bool = True,
     pitched: bool = True,
+    golden: bool = False,
 ) -> Note:
     if not scored:
         ntype = NoteType.FREESTYLE
+    elif golden:
+        ntype = NoteType.GOLDEN
     elif not pitched:
         ntype = NoteType.RAP
     else:
@@ -65,6 +69,29 @@ def _make_note(
     )
 
 
+def _make_alignment(
+    note: Note | None = None,
+    *,
+    occupancy: float = 1.0,
+    coverage: float = 1.0,
+    missed: bool = False,
+    n_valid_in_span: int = 10,
+    n_voiced_in_window: int = 10,
+    expected_frame_count: int = 10,
+) -> NoteAlignment:
+    """A real alignment carrying note identity + metrics for storage tests."""
+    return NoteAlignment(
+        note_index=0,
+        note=note if note is not None else _make_note(),
+        expected_frame_count=expected_frame_count,
+        n_voiced_in_window=n_voiced_in_window,
+        n_valid_in_span=n_valid_in_span,
+        occupancy=occupancy,
+        coverage=coverage,
+        missed=missed,
+    )
+
+
 def _make_score(
     pitch_score: float | None = 80.0,
     rhythm_score: float = 100.0,
@@ -75,6 +102,9 @@ def _make_score(
     median_err_cents: float | None = 10.0,
     actual_duration_ms: float = 500.0,
     onset_error_ms: float | None = None,
+    vibrato_detected: bool = False,
+    vibrato_rate_hz: float | None = None,
+    vibrato_extent_cents: float | None = None,
 ) -> NoteScore:
     return NoteScore(
         pitch_score=pitch_score, rhythm_score=rhythm_score,
@@ -84,6 +114,9 @@ def _make_score(
         actual_duration_ms=actual_duration_ms,
         onset_error_ms=onset_error_ms,
         final_score=final_score,
+        vibrato_detected=vibrato_detected,
+        vibrato_rate_hz=vibrato_rate_hz,
+        vibrato_extent_cents=vibrato_extent_cents,
     )
 
 
@@ -169,7 +202,10 @@ def test_none_vs_zero_round_trip(db: PerformanceDB) -> None:
         trace_path="/tmp/trace.npz",
         audio_path=None,
         performance=perf,
-        note_scores=[(0, ns1), (1, ns2)],
+        note_scores=[
+            (0, _make_alignment(note1), ns1),
+            (1, _make_alignment(note2), ns2),
+        ],
     )
 
     notes = db.get_note_scores(1)
@@ -200,7 +236,7 @@ def test_missed_note_zero_vs_none(db: PerformanceDB) -> None:
         trace_path="/tmp/trace.npz",
         audio_path=None,
         performance=perf,
-        note_scores=[(0, ns)],
+        note_scores=[(0, _make_alignment(), ns)],
     )
     notes = db.get_note_scores(1)
     assert notes[0]["pitch_score"] == 0.0
@@ -254,7 +290,7 @@ def test_atomic_insert_failure_no_partial_data(db: PerformanceDB) -> None:
             trace_path="/tmp/trace.npz",
             audio_path=None,
             performance=perf,
-            note_scores=[(0, BadNoteScore())],
+            note_scores=[(0, _make_alignment(), BadNoteScore())],
         )
 
     # No takes should exist
@@ -278,7 +314,7 @@ def test_reopen_db_preserves_data(db: PerformanceDB) -> None:
         trace_path="/tmp/trace.npz",
         audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     db.close()
 
@@ -322,7 +358,7 @@ def test_cascade_delete_removes_note_scores(db: PerformanceDB) -> None:
         trace_path="/tmp/trace.npz",
         audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     take_id = db.get_last_n(1)[0]["id"]
     assert len(db.get_note_scores(take_id)) == 1
@@ -356,7 +392,7 @@ def test_get_by_chart_hash(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/1.npz", audio_path=None,
         performance=_make_performance(score=80.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     db.insert_take_simple(
         chart_hash="chartA", song_title="s2", artist="a2",
@@ -365,7 +401,7 @@ def test_get_by_chart_hash(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/2.npz", audio_path=None,
         performance=_make_performance(score=90.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     results = db.get_by_chart_hash("chartA")
     assert len(results) == 2
@@ -383,7 +419,7 @@ def test_get_last_n(db: PerformanceDB) -> None:
             engine_version="0.1.0", input_device="mic",
             measured_latency_ms=None, trace_path="/tmp/x.npz", audio_path=None,
             performance=_make_performance(score=70.0),
-            note_scores=[(0, _make_score())],
+            note_scores=[(0, _make_alignment(), _make_score())],
         )
     last3 = db.get_last_n(3)
     assert len(last3) == 3
@@ -398,7 +434,7 @@ def test_get_best_by_total_score(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/1.npz", audio_path=None,
         performance=_make_performance(score=90.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     db.insert_take_simple(
         chart_hash="chart2", song_title="s2", artist="a2",
@@ -407,7 +443,7 @@ def test_get_best_by_total_score(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/2.npz", audio_path=None,
         performance=_make_performance(score=60.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     best = db.get_best_by_total_score(1)
     assert len(best) == 1
@@ -428,7 +464,7 @@ def test_started_at_iso_with_timezone(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/trace.npz", audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     takes = db.get_by_chart_hash("chart1")
     assert "+" in takes[0]["started_at"] or "Z" in takes[0]["started_at"]
@@ -448,7 +484,7 @@ def test_measured_latency_none_when_no_calibration(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/trace.npz", audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     takes = db.get_last_n(1)
     assert takes[0]["measured_latency_ms"] is None
@@ -463,7 +499,7 @@ def test_measured_latency_stored_when_calibrated(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=12.5, trace_path="/tmp/trace.npz", audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     takes = db.get_last_n(1)
     assert takes[0]["measured_latency_ms"] == pytest.approx(12.5)
@@ -487,7 +523,10 @@ def test_note_index_preserved(db: PerformanceDB) -> None:
         engine_version="0.1.0", input_device="mic",
         measured_latency_ms=None, trace_path="/tmp/trace.npz", audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(2, _make_score()), (5, _make_score())],
+        note_scores=[
+            (2, _make_alignment(), _make_score()),
+            (5, _make_alignment(), _make_score()),
+        ],
     )
     notes = db.get_note_scores(1)
     assert notes[0]["note_index"] == 2
@@ -524,7 +563,94 @@ def test_audio_path_none_when_not_recording(db: PerformanceDB) -> None:
         measured_latency_ms=None, trace_path="/tmp/trace.npz",
         audio_path=None,
         performance=_make_performance(score=70.0),
-        note_scores=[(0, _make_score())],
+        note_scores=[(0, _make_alignment(), _make_score())],
     )
     takes = db.get_last_n(1)
     assert takes[0]["audio_path"] is None
+
+
+# ---------------------------------------------------------------------------
+# 12. Identity + metrics + vibrato survive the round-trip verbatim.
+#
+# Regression: note_type was hard-coded "N", detected_vibrato was inferred
+# from stability_score, and occupancy/coverage/missed were NULL/0.
+# The GOLDEN note below has stability_score set but no vibrato — the old
+# proxy would have marked it "vibrato present".
+# ---------------------------------------------------------------------------
+
+
+def test_note_type_alignment_vibrato_round_trip(db: PerformanceDB) -> None:
+    """One note of each type: identity, metrics and vibrato come back
+    exactly as the alignment and the score carried them."""
+    normal = _make_note(start_ms=0, end_ms=500)
+    golden = _make_note(start_ms=1000, end_ms=1500, golden=True)
+    rap = _make_note(start_ms=2000, end_ms=2500, pitched=False)
+
+    al_normal = _make_alignment(
+        normal, occupancy=0.9, coverage=1.0, missed=False,
+        n_valid_in_span=45, n_voiced_in_window=50,
+        expected_frame_count=50,
+    )
+    al_golden = _make_alignment(
+        golden, occupancy=1.0, coverage=1.0, missed=False,
+        n_valid_in_span=50, n_voiced_in_window=50,
+        expected_frame_count=50,
+    )
+    al_rap = _make_alignment(
+        rap, occupancy=0.0, coverage=0.04, missed=True,
+        n_valid_in_span=0, n_voiced_in_window=2,
+        expected_frame_count=50,
+    )
+
+    ns_vib = _make_score(
+        vibrato_detected=True, vibrato_rate_hz=6.0, vibrato_extent_cents=60.0,
+    )
+    ns_flat = _make_score()  # stability set, vibrato absent
+    ns_rap = _make_score(
+        pitch_score=None, stability_score=None,
+        signed_error_cents=None, median_err_cents=None,
+    )
+
+    db.insert_take_simple(
+        chart_hash="chart1", song_title="song", artist="artist",
+        started_at="2024-01-01T00:00:00+00:00",
+        backend="yin", config_hash="cfg1",
+        engine_version="0.1.0", input_device="mic",
+        measured_latency_ms=None, trace_path="/tmp/trace.npz",
+        audio_path=None,
+        performance=_make_performance(score=70.0),
+        note_scores=[
+            (0, al_normal, ns_vib),
+            (1, al_golden, ns_flat),
+            (2, al_rap, ns_rap),
+        ],
+    )
+    rows = db.get_note_scores(1)
+    assert len(rows) == 3
+
+    # Note identity is preserved per type, not hard-coded.
+    assert rows[0]["note_type"] == NoteType.NORMAL.value
+    assert rows[1]["note_type"] == NoteType.GOLDEN.value
+    assert rows[2]["note_type"] == NoteType.RAP.value
+
+    # Alignment metrics match the alignment, not NULL/0.
+    assert rows[0]["occupancy"] == pytest.approx(0.9)
+    assert rows[0]["coverage"] == pytest.approx(1.0)
+    assert rows[0]["missed"] == 0
+    assert rows[0]["n_valid_frames"] == 45
+    assert rows[0]["n_voiced_frames"] == 50
+    assert rows[2]["occupancy"] == pytest.approx(0.0)
+    assert rows[2]["coverage"] == pytest.approx(0.04)
+    assert rows[2]["missed"] == 1
+    assert rows[2]["n_valid_frames"] == 0
+    assert rows[2]["n_voiced_frames"] == 2
+
+    # Vibrato outcome comes from the score, not from stability.
+    assert rows[0]["detected_vibrato"] == 1
+    assert rows[0]["vibrato_rate_hz"] == pytest.approx(6.0)
+    assert rows[0]["vibrato_extent_cents"] == pytest.approx(60.0)
+    assert rows[1]["detected_vibrato"] == 0
+    assert rows[1]["vibrato_rate_hz"] is None
+    assert rows[1]["vibrato_extent_cents"] is None
+    assert rows[2]["detected_vibrato"] == 0
+    assert rows[2]["vibrato_rate_hz"] is None

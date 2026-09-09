@@ -33,7 +33,7 @@ from singer.chart.ultrastar import UltraStarParser
 from singer.config.store import ConfigStore
 from singer.ui.pianoroll import LiveFrame, PianoRoll
 from singer.ui.results import ResultsScreen, format_score
-from singer.ui.smoothing import MedianFilter5, DISPLAY_DELAY_MS
+from singer.ui.smoothing import MedianFilter5, smooth_f0
 
 logger = logging.getLogger(__name__)
 
@@ -405,7 +405,7 @@ class MainWindow(QMainWindow):
         self._results_screen: ResultsScreen | None = None
         self._showing_results = False
 
-        self.roll = PianoRoll(self)
+        self.roll = PianoRoll(self, live_gap_hops=_load_live_gap_hops())
         self.status = QLabel("Открой чарт: Файл → Открыть чарт (.txt)")
         self.status.setContentsMargins(8, 0, 8, 0)
 
@@ -739,3 +739,19 @@ def _load_display_offset() -> float:
         return float((data.get("ui") or {}).get("display_offset_ms", 0.0))
     except Exception:
         return 0.0
+
+
+def _load_live_gap_hops() -> int:
+    """Read ui.live_gap_hops from config, tolerating its absence.
+
+    Frames, not ms: the piano roll multiplies by the backend hop,
+    so the pause rule survives a backend change (yin 10 ms vs
+    swiftf0_onnx 16 ms).
+    """
+    try:
+        import yaml
+        path = Path(__file__).resolve().parents[2] / "config" / "default.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return int((data.get("ui") or {}).get("live_gap_hops", 3))
+    except Exception:
+        return 3

@@ -21,10 +21,14 @@ class UltraStarPrinter:
             Valid UltraStar .txt file content
         """
         lines = []
-        
-        # Required headers
-        lines.append(f"#TITLE:{chart.title}")
-        lines.append(f"#ARTIST:{chart.artist}")
+
+        # Required headers.
+        # The format cannot carry edge whitespace in header values: the
+        # parser strips them (ultrastar.py), so a value of " " would come
+        # back as "".  Normalise explicitly here so that
+        # parse(format(x)) == normalised(x) holds by construction.
+        lines.append(f"#TITLE:{chart.title.strip()}")
+        lines.append(f"#ARTIST:{chart.artist.strip()}")
         
         # chart.bpm already holds the raw #BPM value -- write it verbatim.
         # repr() of a float round-trips exactly; comma is the format's separator.

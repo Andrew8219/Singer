@@ -75,6 +75,21 @@ class NoteScore:
     final_score: float | None = None
     """Weighted average of available measurements, renormalised."""
 
+    vibrato_detected: bool = False
+    """True when vibrato analysis ran and detected vibrato (Req 16.6).
+
+    ``False`` when vibrato was not analysed at all (freestyle, missed,
+    rap, or shorter than ``stability_min_note_ms``) and when it was
+    analysed but absent.  Never inferred from ``stability_score``."""
+
+    vibrato_rate_hz: float | None = None
+    """Detected vibrato rate in Hz.  ``None`` when not detected or not
+    analysed — never 0.0 (Req 16.6)."""
+
+    vibrato_extent_cents: float | None = None
+    """Peak-to-trough extent of the vibrato component in cents.  ``None``
+    when not detected or not analysed — never 0.0 (Req 16.6)."""
+
     _weight_sum: float = field(default=0.0, repr=False)
     """Sum of weights for available measurements (for aggregation)."""
 
@@ -166,6 +181,8 @@ def score_note(
         result.onset_error_ms = None
         result.final_score = 0.0
         result._weight_sum = 1.0  # dummy, not used for aggregation
+        # Vibrato was not analysed: vibrato_detected/rate/extent keep
+        # their defaults (False/None/None).
         return result
 
     # --- Collect valid frames for this note ---
@@ -222,6 +239,12 @@ def score_note(
             hop_ms=hop_ms,
             k_phrase=k_phrase,
         )
+        # Req 16.6: record the detection outcome itself, not just the
+        # component used for subtraction.  VibratoResult guarantees
+        # rate/extent are None when not detected.
+        result.vibrato_detected = vib.detected
+        result.vibrato_rate_hz = vib.rate_hz
+        result.vibrato_extent_cents = vib.extent_cents
         if vib.detected and vib.component is not None:
             # Subtract vibrato component from residuals.
             # The component is fitted to the DETRENDED residual (raw − median),

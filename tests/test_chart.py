@@ -126,9 +126,12 @@ def test_round_trip_serialization(chart):
     try:
         chart2 = UltraStarParser.parse(temp_path)
         
-        # Check metadata
-        assert chart2.title == chart.title
-        assert chart2.artist == chart.artist
+        # Check metadata.
+        # The UltraStar format does not carry edge whitespace in header
+        # values (the parser strips them), so the invariant is
+        # "parse(format(x)) returns the normalised x", not byte identity.
+        assert chart2.title == chart.title.strip()
+        assert chart2.artist == chart.artist.strip()
         assert abs(chart2.bpm - chart.bpm) < 1e-6
         assert abs(chart2.gap_ms - chart.gap_ms) < 1e-6
         assert chart2.audio_file == chart.audio_file
@@ -143,6 +146,53 @@ def test_round_trip_serialization(chart):
                 assert n1.length_beats == n2.length_beats
                 assert n1.pitch == n2.pitch
                 assert n1.text == n2.text
+    finally:
+        temp_path.unlink()
+
+
+def test_round_trip_strips_edge_whitespace_in_headers():
+    """Headers with edge whitespace survive the cycle in normalised form.
+
+    Deterministic regression for the hypothesis counterexample
+    title = " " → round-trip gave "".  The format cannot carry edge
+    whitespace in header values, so parse(format(x)) returns x with
+    title/artist stripped.
+    """
+    note = Note(
+        type=NoteType.NORMAL,
+        start_beat=0,
+        length_beats=4,
+        pitch=5,
+        text="la",
+        start_ms=0.0,
+        end_ms=500.0,
+        midi=65,
+        is_scored=True,
+        is_pitched=True,
+        weight=500.0,
+    )
+    chart = Chart(
+        title="  Song Title  ",
+        artist=" ",
+        bpm=120.0,
+        gap_ms=0.0,
+        audio_file="test.mp3",
+        phrases=[Phrase(notes=[note], start_ms=0.0, end_ms=500.0)],
+        beat_ms=125.0,
+        hash="test_hash",
+    )
+    txt = UltraStarPrinter.format(chart)
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
+        f.write(txt)
+        temp_path = Path(f.name)
+
+    try:
+        # The printer normalises: no edge whitespace survives into the text.
+        assert "#TITLE:Song Title" in txt.splitlines()
+        assert "#ARTIST:" in txt.splitlines()
+        chart2 = UltraStarParser.parse(temp_path)
+        assert chart2.title == "Song Title"
+        assert chart2.artist == ""
     finally:
         temp_path.unlink()
 

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from singer.scoring.aggregate import PerformanceScore, PhraseScore
+from singer.scoring.align import NoteAlignment
 from singer.scoring.note_score import NoteScore
 
 try:
@@ -106,6 +107,23 @@ def describe_bias(value: float | None) -> str:
         return "в среднем без смещения"
 
 
+def format_vibrato(
+    detected: bool,
+    rate_hz: float | None,
+    extent_cents: float | None,
+) -> str:
+    """Format the vibrato outcome for display.
+
+    ``False`` → "нет" (covers both "not analysed" and "absent").
+    ``True`` → "да (R Гц, E ц)" with the recorded rate and extent.
+    """
+    if not detected:
+        return "нет"
+    rate = f"{rate_hz:.1f} Гц" if rate_hz is not None else "—"
+    extent = f"{extent_cents:.1f} ц" if extent_cents is not None else "—"
+    return f"да ({rate}, {extent})"
+
+
 @dataclass(frozen=True)
 class NoteDisplayRow:
     """One row for the note detail table."""
@@ -122,13 +140,18 @@ class NoteDisplayRow:
 def build_note_rows(
     note_indices: list[int],
     note_scores: list[NoteScore],
+    alignments: list[NoteAlignment],
 ) -> list[NoteDisplayRow]:
     """Build display rows for a list of notes.
 
     None → "—", 0.0 → "0.0".  The distinction is preserved.
+    The vibrato column shows the recorded detection outcome
+    (``NoteScore.vibrato_detected`` plus rate/extent when present),
+    and ``missed`` is the alignment flag — neither is guessed from
+    the pattern of the score values.
     """
     rows: list[NoteDisplayRow] = []
-    for idx, ns in zip(note_indices, note_scores):
+    for idx, ns, al in zip(note_indices, note_scores, alignments):
         rows.append(NoteDisplayRow(
             note_index=idx,
             pitch_display=format_score(ns.pitch_score),
@@ -136,9 +159,12 @@ def build_note_rows(
             duration_display=format_score(ns.duration_score),
             stability_display=format_score(ns.stability_score),
             signed_error_display=format_cents(ns.signed_error_cents),
-            vibrato_display="да" if ns.stability_score is not None else "нет",
-            missed=(ns.pitch_score == 0.0 and ns.signed_error_cents is None
-                    and ns.median_err_cents is None),
+            vibrato_display=format_vibrato(
+                ns.vibrato_detected,
+                ns.vibrato_rate_hz,
+                ns.vibrato_extent_cents,
+            ),
+            missed=al.missed,
         ))
     return rows
 

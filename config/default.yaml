@@ -117,6 +117,11 @@ ui:
   # Positive delays the picture. PortAudio under-reports output latency on
   # Windows, so this is measured by ear ('[' / ']' in the window) and pinned here.
   display_offset_ms: 0.0
+  # Live-F0 line segmentation: a gap longer than this many pitch frames
+  # breaks the drawn line (a pause).  Counted in FRAMES, not ms, so the
+  # rule survives a backend hop change: 3 frames = 30 ms at the yin
+  # 10 ms hop, but 48 ms at the swiftf0_onnx 16 ms hop.
+  live_gap_hops: 3
 
 storage:
   keep_audio: true
