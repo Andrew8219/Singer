@@ -446,13 +446,13 @@ The implementation follows a strict order where each module is built with tests 
     - _Requirements: 20.1-20.4, 21.1-21.4_
 
 - [x] 14. Real-time visualization and results display
-  - [ ] 14.1 Implement display-only smoothing in ui/smoothing.py
+  - [x] 14.1 Implement display-only smoothing in ui/smoothing.py
     - Apply 5-frame median filter to F0 for rendering ONLY
     - Create strict module boundary: scoring code cannot access smoothed data
     - Add test verifying separation: synthetic rapid pitch changes receive appropriate scoring penalties
     - _Requirements: 9.1-9.4_
   
-  - [ ] 14.2 Enhance piano roll with live F0 overlay
+  - [x] 14.2 Enhance piano roll with live F0 overlay
     - Render performed F0 as continuous line over reference notes
     - Color by pitch error: green (<20 cents), yellow (20-50 cents), red (≥50 cents)
     - Apply UI smoothing for display only
@@ -460,7 +460,7 @@ The implementation follows a strict order where each module is built with tests 
     - Display current score with temporal smoothing to prevent jumps
     - _Requirements: 23.1-23.9_
   
-  - [ ] 14.3 Create results screen in ui/results.py
+  - [x] 14.3 Create results screen in ui/results.py
     - Display total score and dimension breakdown (pitch, rhythm, duration, stability)
     - Show per-phrase scores
     - Show per-note details: errors, vibrato detection, occupancy/coverage
@@ -468,7 +468,7 @@ The implementation follows a strict order where each module is built with tests 
     - Show octave offset per phrase
     - _Requirements: 21.1-21.4_
   
-  - [ ]* 14.4 Write UI tests
+  - [x]* 14.4 Write UI tests
     - Test smoothing module separation from scoring
     - Test piano roll rendering with synthetic data
     - Test color coding at error thresholds
