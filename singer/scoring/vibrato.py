@@ -6,11 +6,11 @@ Detects vibrato in the F0 trace of a note by:
 2. Scanning a frequency grid 4.0–8.0 Hz (step 0.05, refined to 0.005)
    with a JOINT least-squares fit of trend + sinusoid on the RAW cents:
    ``c0 + c1·tc + c2·tc² + A·sin(2πft) + B·cos(2πft)``.
-3. Picking the frequency with maximum R² — where R² credits ONLY the
-   sinusoidal part (1 − Σ(raw − sinusoid)² / Var(raw)), never the
-   trend — and checking three conditions: R² ≥ threshold, extent
-   within bounds, and ≥ ``min_periods`` full cycles fit inside the
-   note duration.
+3. Picking the frequency with maximum PARTIAL R² — the fraction of the
+   post-trend signal explained by adding the sinusoid,
+   R² = 1 − SSE(trend+sinusoid) / SSE(trend-only) — and checking three
+   conditions: R² ≥ threshold, extent within bounds, and ≥ ``min_periods``
+   full cycles fit inside the note duration.
 
 **Deviation from Req 16.2 (user-approved):** the spec asks for a
 separate detrending stage (150 ms sliding-median subtraction) before
@@ -69,6 +69,19 @@ def _hz_to_cents(f0_hz: float, expected_hz: float) -> float:
     return 1200.0 * math.log2(f0_hz / expected_hz)
 
 
+def _fit_trend_only(raw: np.ndarray, t: np.ndarray) -> float:
+    """LSQ fit of trend alone; returns the residual sum of squares.
+
+    Model ``c0 + c1·tc + c2·tc²`` with centred time.  This is the
+    denominator of the partial R²: everything the trend cannot explain
+    is the arena in which vibrato must prove itself.
+    """
+    tc = t - float(np.mean(t))
+    A = np.column_stack([np.ones_like(tc), tc, tc ** 2])
+    coeffs, *_ = np.linalg.lstsq(A, raw, rcond=None)
+    return float(np.sum((raw - A @ coeffs) ** 2))
+
+
 def _fit_trend_sinusoid(
     raw: np.ndarray, t: np.ndarray, freq_hz: float
 ) -> tuple[np.ndarray, float, np.ndarray]:
@@ -78,23 +91,18 @@ def _fit_trend_sinusoid(
     ``tc`` is centred time (same column space as raw ``t``, but far
     better conditioned for large absolute song times).
 
-    The trend terms exist so that drift does not masquerade as
-    vibrato — but prominence must credit ONLY the sinusoid.  A naive
-    full-model R² lets the trend do the explaining: on a ±35¢ pitch
-    step the trend alone explains ~75% of the variance, a spurious
-    4 Hz component rides along, and a step is reported as vibrato
-    (which then corrupts the stability score it was meant to help).
-    Hence R² here is 1 − Σ(raw − sinusoid)² / Var(raw): the fraction
-    of RAW variance explained by the sinusoidal part alone.  When the
-    trend is ~0 (clean vibrato) this coincides with the full-model R².
-
     Returns
     -------
     sinusoid : ndarray
         The sinusoidal part of the fit (trend excluded), same length
         as *raw*.  This is the subtraction component.
-    r_squared : float
-        Fraction of raw variance explained by the sinusoid alone.
+    sse_full : float
+        Residual sum of squares of the full model.  Divide by the
+        trend-only SSE for the partial R² — never by the raw variance:
+        the trend's work must not count toward vibrato prominence
+        (a ±35¢ step reaches full-model R² 0.78 on trend alone),
+        and the trend must not count against it either (vibrato on a
+        drifting pitch would score R² = −1.45 against raw variance).
     coeffs : ndarray
         All five fitted coefficients [c0, c1, c2, A, B].
     """
@@ -109,12 +117,8 @@ def _fit_trend_sinusoid(
     ])
     coeffs, *_ = np.linalg.lstsq(A, raw, rcond=None)
     sinusoid = A[:, 3] * coeffs[3] + A[:, 4] * coeffs[4]
-
-    ss_sin = float(np.sum((raw - sinusoid) ** 2))
-    ss_tot = float(np.sum((raw - np.mean(raw)) ** 2))
-    if ss_tot < 1e-12:
-        return sinusoid, 0.0, coeffs
-    return sinusoid, 1.0 - ss_sin / ss_tot, coeffs
+    sse_full = float(np.sum((raw - A @ coeffs) ** 2))
+    return sinusoid, sse_full, coeffs
 
 
 def detect_vibrato(
@@ -172,14 +176,15 @@ def detect_vibrato(
         return no_vibrato
 
     raw = np.asarray(cents_list, dtype=np.float64)
-
-    # Flat input carries no information: every fit is degenerate.
-    if float(np.sum((raw - np.mean(raw)) ** 2)) < 1e-12:
-        return no_vibrato
-
     t = np.asarray(time_list, dtype=np.float64) / 1000.0  # convert ms → seconds
 
-    # --- Joint trend+sinusoid LSQ frequency scan ---
+    # --- Trend-only baseline: denominator of the partial R² ---
+    sse_trend = _fit_trend_only(raw, t)
+    if sse_trend < 1e-12:
+        # Flat input or pure trend: nothing left that vibrato could explain.
+        return no_vibrato
+
+    # --- Joint trend+sinusoid LSQ frequency scan, argmax partial R² ---
     # Coarse grid to find the neighbourhood of the dominant frequency.
     coarse_step = 0.05
     coarse_r2 = -1.0
@@ -190,7 +195,8 @@ def detect_vibrato(
         f = rate_min_hz + i * coarse_step
         if f > rate_max_hz:
             break
-        _, r2, _ = _fit_trend_sinusoid(raw, t, f)
+        _, sse_full, _ = _fit_trend_sinusoid(raw, t, f)
+        r2 = 1.0 - sse_full / sse_trend
         if r2 > coarse_r2:
             coarse_r2 = r2
             coarse_freq = f
@@ -199,9 +205,10 @@ def detect_vibrato(
         return no_vibrato
 
     # Initialize best from the coarse grid result.
-    best_sinusoid, best_r2, best_coeffs = _fit_trend_sinusoid(
+    best_sinusoid, best_sse, best_coeffs = _fit_trend_sinusoid(
         raw, t, coarse_freq
     )
+    best_r2 = 1.0 - best_sse / sse_trend
     best_freq = coarse_freq
 
     # Refine around the coarse candidate with a finer step (0.005 Hz) to
@@ -216,7 +223,8 @@ def detect_vibrato(
         f = refine_lo + i * refine_step
         if f > refine_hi:
             break
-        sinusoid, r2, coeffs = _fit_trend_sinusoid(raw, t, f)
+        sinusoid, sse_full, coeffs = _fit_trend_sinusoid(raw, t, f)
+        r2 = 1.0 - sse_full / sse_trend
         if r2 > best_r2:
             best_r2 = r2
             best_freq = f

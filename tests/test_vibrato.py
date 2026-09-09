@@ -393,3 +393,99 @@ def test_joint_fit_accuracy_across_grid(rate_hz: float):
     assert r.rate_hz == pytest.approx(rate_hz, abs=0.1)
     assert r.extent_cents is not None
     assert r.extent_cents == pytest.approx(60.0, abs=10.0)
+
+
+# ---------------------------------------------------------------------------
+# 10. Partial-R² gate verdicts on eight reference signals.
+#
+# The Req 16.4 gate metric is the partial R² = 1 − SSE(trend+sinusoid) /
+# SSE(trend-only): what the sinusoid adds beyond the trend.  A full-model
+# R² lets the trend do the explaining (a ±35¢ step reaches 0.78); a
+# sinusoid-vs-raw-variance R² punishes drift (vibrato on an 80¢/s drift
+# scores −1.45).  The partial R² accepts both clean and drifting vibrato
+# and rejects steps, noise and pure drift.
+#
+# The two "vibrato + drift" cases are mandatory here: no other test feeds
+# drifting vibrato to the detector, so a regression that breaks drift
+# would pass the whole suite unnoticed.
+# ---------------------------------------------------------------------------
+
+
+def _cents_signal(kind: str) -> tuple[list[float], float]:
+    """Reference signals for the gate-verdict set.
+
+    Returns (cents, duration_ms).  All cases are 600 ms except the step,
+    which reuses the 500 ms square from the stability boundary test —
+    the documented full-R² false positive (R² 0.89, extent 40¢).
+    """
+    dur_ms = 500.0 if kind == "step" else 600.0
+    n = int(round(dur_ms / HOP_MS))
+    if kind == "weak":
+        rng = np.random.default_rng(9)
+    elif kind == "noise":
+        rng = np.random.default_rng(42)
+    else:
+        rng = np.random.default_rng(0)  # unused, keeps construction uniform
+    cents = []
+    for i in range(n):
+        t = i * (HOP_MS / 1000.0)
+        if kind in ("pure6", "drift80", "drift300"):
+            c = 30.0 * math.sin(2.0 * math.pi * 6.0 * t)
+        elif kind == "pure4":
+            c = 30.0 * math.sin(2.0 * math.pi * 4.0 * t)
+        elif kind == "weak":
+            c = 10.0 * math.sin(2.0 * math.pi * 6.0 * t) + rng.normal(0, 5.0)
+        elif kind == "step":
+            c = 35.0 if i < n // 2 else -35.0
+        elif kind == "noise":
+            c = rng.normal(0, 20.0)
+        elif kind == "puredift":
+            c = 200.0 * t
+        else:
+            raise AssertionError(f"unknown signal {kind}")
+        if kind == "drift80":
+            c += 80.0 * t
+        elif kind == "drift300":
+            c += 300.0 * t
+        cents.append(c)
+    return cents, dur_ms
+
+
+def _frames_from_cents(cents: list[float]) -> list[PitchFrame]:
+    expected_hz = 440.0  # midi 69
+    return [
+        PitchFrame(
+            song_time_ms=i * HOP_MS,
+            f0_hz=expected_hz * (2.0 ** (c / 1200.0)),
+            confidence=1.0,
+            rms_db=-20.0,
+            voiced=True,
+        )
+        for i, c in enumerate(cents)
+    ]
+
+
+@pytest.mark.parametrize(
+    "kind, expected",
+    [
+        ("pure6", True),     # clean 6 Hz / 60¢ vibrato
+        ("pure4", True),     # clean 4 Hz / 60¢ vibrato
+        ("drift80", True),   # 6 Hz / 60¢ vibrato on an 80¢/s drift
+        ("drift300", True),  # 6 Hz / 60¢ vibrato on a 300¢/s drift
+        ("weak", True),      # 20¢ vibrato in 5¢ noise (seed 9: R²≈0.68,
+                             # extent≈21¢ — near-boundary by design)
+        ("step", False),     # ±35¢ pitch step, not vibrato
+        ("noise", False),    # 20¢ white noise, not vibrato
+        ("puredift", False), # 200¢/s pure drift, not vibrato
+    ],
+)
+def test_partial_r2_gate_verdicts(kind: str, expected: bool):
+    """Each reference signal gets the specified verdict from the gate."""
+    cents, dur_ms = _cents_signal(kind)
+    note = make_note(duration_ms=dur_ms)
+    frames = _frames_from_cents(cents)
+    r = detect_vibrato(frames, note)
+    assert r.detected is expected, (
+        f"signal {kind!r}: expected detected={expected}, "
+        f"got rate={r.rate_hz}, extent={r.extent_cents}"
+    )
