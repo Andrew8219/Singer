@@ -260,6 +260,8 @@ Singer is a desktop application for evaluating vocal performance against referen
 
 1. FOR notes with duration ≥ vibrato.min_note_ms from Config_Store, THE Scoring_Engine SHALL analyze F0 for vibrato
 2. WHEN analyzing vibrato, THE Scoring_Engine SHALL detrend F0 by subtracting a 150 ms rolling median
+
+> **SUPERSEDED by user decision 2026-09-09:** the sliding-median subtraction is replaced by a joint least-squares fit of trend + sinusoid, model [1, t, t², sin(2πft), cos(2πft)], on the raw cents. Reason: the 150 ms median window is comparable to the vibrato period and subtracts part of the vibrato itself, distorting the measured extent from −71% at 4 Hz to +26% at 8 Hz (at 4 Hz a 60-cent vibrato read as ~18 cents, below the extent gate, so vibrato was missed entirely). Criterion 2 above is kept verbatim so that this replacement is never mistaken for a refactoring loss; `vibrato.detrend_window_ms` was removed from the config accordingly.
 3. THE Scoring_Engine SHALL compute the power spectrum of the detrended residual in the range [4.0, 8.0] Hz
 4. IF the spectral peak has prominence ≥ 0.6 × total residual energy, extent ∈ [20, 150] cents, and spans ≥ 2 complete periods, THEN THE Scoring_Engine SHALL set vibrato=True
 5. WHEN vibrato=True, THE Scoring_Engine SHALL subtract the vibrato component before computing stability_score

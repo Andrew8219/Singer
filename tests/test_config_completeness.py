@@ -131,7 +131,6 @@ def test_config_vibrato_section(default_config):
     vibrato = default_config["vibrato"]
     required_keys = [
         "min_note_ms",
-        "detrend_window_ms",
         "rate_min_hz",
         "rate_max_hz",
         "extent_min_cents",
@@ -141,6 +140,13 @@ def test_config_vibrato_section(default_config):
     ]
     for key in required_keys:
         assert key in vibrato, f"Missing vibrato.{key}"
+
+
+def test_config_vibrato_has_no_detrend_window(default_config):
+    """vibrato.detrend_window_ms must NOT exist: the parameter belonged to the
+    sliding-median subtraction replaced by the joint LSQ fit of trend and
+    sinusoid, and no detrend window exists in the algorithm anymore."""
+    assert "detrend_window_ms" not in default_config["vibrato"]
 
 
 def test_config_scoring_section(default_config):

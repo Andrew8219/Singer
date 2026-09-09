@@ -137,9 +137,10 @@ def detect_vibrato(
     deviation from Req 16.2; the sliding median subtracted part of the
     vibrato itself).
 
-    Parameters match the ``vibrato.*`` config keys, except
-    ``vibrato.detrend_window_ms``, which is unmaintained (kept in
-    config only because the completeness test requires the key).
+    Parameters match the ``vibrato.*`` config keys.  There is no detrend
+    window anymore: ``vibrato.detrend_window_ms`` was removed from the
+    config (user decision 2026-09-09) together with the sliding-median
+    stage it parameterised.
 
     Returns
     -------
