@@ -263,11 +263,20 @@ def test_engine_from_config_store():
     assert engine is not None
 
 
-def test_start_live_raises_not_implemented():
-    """Commit 1 stub: start_live is NotImplementedError."""
+def test_start_live_needs_a_song_clock(tmp_path):
+    """Commit 1 stub fulfilled in 15.1.4: start_live exists and takes a chart.
+
+    Behavioural coverage lives in tests/test_live.py (fake stream, no
+    hardware).  Here only the wiring: without a song clock AND without a
+    stream factory there is nothing to timestamp blocks with.
+    """
+    from tests.fixtures.singer import SyntheticSinger
+
+    singer = SyntheticSinger.with_notes([(500, 400, 69)]).perfect()
+    chart, _wav = singer.render(tmp_path, stem="stub")
     engine = PerformanceEngine(ConfigStore())
-    with pytest.raises(NotImplementedError, match="15.1.4"):
-        engine.start_live(chart=None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="get_position_ms"):
+        engine.start_live(chart)
 
 
 # ---------------------------------------------------------------------------

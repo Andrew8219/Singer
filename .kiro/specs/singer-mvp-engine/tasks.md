@@ -620,6 +620,20 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-10, part 3 — 15.1 commit 4 (live mode + UI hook):
+  PerformanceEngine.start_live(chart, on_frame/song-clock/stream-factory) →
+  LiveSession (worker-thread pitch per block, gated frames to the sink,
+  superblock accumulator with hop-aligned overlap + exact timestamp dedupe
+  so yin live == offline bitwise). stop() scores the collected frames through
+  the SAME phases, persists, returns PerformanceResult; double stop raises.
+  MainWindow: "● Петь" button, worker→GUI queue drained in _tick,
+  wall-clock fallback when no backing track, stop dialog with total/xruns.
+  k_phrase live = 0 (UI holds one global k; per-phrase k only exists after
+  the phrase — documented limitation, results screen is truth). Evidence:
+  tests/test_live.py (stream/score/equivalence/double-stop; severed-sink
+  mutation kills) + docs/live_f0_line.png regenerated through the real
+  window path offscreen (live total 96.48, 3126 green pixels).  15.1 closed;
+  15.2/15.3/15.4 partial remains (see part 1 + checkpoint notes).
 - Session log 2026-09-10, part 2 — 15.1 commit 3 (persistence):
   run_offline always persists: NPZ trace of the SCORED frames (post-gate,
   post-corrector), optional WAV sibling, one DB take row + note rows in a

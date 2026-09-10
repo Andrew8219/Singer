@@ -20,9 +20,10 @@ reference and produce low-but-plausible scores that take days to trace back.
 from __future__ import annotations
 
 import datetime as _dt
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import numpy as np
 
@@ -162,6 +163,150 @@ def _apply_octave_correction(
     return out
 
 
+class LiveSession:
+    """One ongoing live take (commit 15.1.4).
+
+    Owns the pitch backend, the display gate, the collected raw frames +
+    audio, and the capture stream.  Created by
+    :meth:`PerformanceEngine.start_live`; finish with :meth:`stop`, which
+    scores exactly like :meth:`PerformanceEngine.run_offline` and persists.
+
+    Threading: :meth:`push_block` runs in the input worker thread (pitch
+    per block, then sink forwarding).  :meth:`stop` snapshots under a lock;
+    double ``stop()`` raises instead of writing a second DB row.
+    """
+
+    def __init__(
+        self,
+        *,
+        engine: PerformanceEngine,
+        chart: Chart,
+        backend: PitchBackend,
+        display_gate: VoicingGate,
+        on_frame: Callable[[float, float, bool], None],
+        started_at: str,
+        db_path: Path | str | None,
+        trace_dir: Path | str | None,
+        keep_audio: bool | None,
+    ) -> None:
+        self._engine = engine
+        self._chart = chart
+        self._backend = backend
+        self._display_gate = display_gate
+        self._on_frame = on_frame
+        self._started_at = started_at
+        self._db_path = db_path
+        self._trace_dir = trace_dir
+        self._keep_audio = keep_audio
+        self._lock = threading.Lock()
+        self._raw: list[PitchFrame] = []
+        self._audio_parts: list[np.ndarray] = []
+        self._stream: Any | None = None
+        self._stopped = False
+        # --- superblock accumulator (real input blocks are ~5 ms, far below
+        # a pitch window) ---
+        hop = int(getattr(backend, "hop_size", 160) or 160)
+        frame_len = int(getattr(backend, "frame_length", 1024) or 1024)
+        chunk = max(16000, 4 * frame_len)
+        self._chunk_samples = chunk + (-chunk % hop)
+        overlap = frame_len + ((self._chunk_samples - frame_len) % hop)
+        self._overlap_samples = overlap
+        self._sample_rate = int(getattr(backend, "sample_rate", 16000) or 16000)
+        self._buf = np.zeros(0, dtype=np.float32)
+        self._base_ms: float | None = None
+        self._consumed_samples = 0
+        self._last_emitted_ms = float("-inf")
+
+    def attach_stream(self, stream: Any) -> None:
+        """Bind the capture stream (real InputStream or test fake)."""
+        self._stream = stream
+
+    @property
+    def stats(self) -> Any | None:
+        """InputStream.stats for the xrun readout (17.2), if a stream is set."""
+        stream = self._stream
+        return stream.stats if stream is not None and hasattr(stream, "stats") else None
+
+    def push_block(self, samples_16k: np.ndarray, song_time_first_ms: float) -> None:
+        """Accumulate one captured block; pitch whole superblocks, forward frames.
+
+        Runs in the input worker thread.  Input blocks (~5 ms) are far
+        shorter than a pitch window, so audio accumulates until a
+        hop-aligned superblock is ready; consecutive superblocks overlap by
+        ``frame_length`` (rounded to whole hops) so no cross-boundary window
+        is lost, and re-emitted overlap frames are dropped by exact
+        timestamp (grids align by construction at 16 kHz).  Blocks are
+        assumed contiguous (true for the InputStream worker); blocks
+        arriving after :meth:`stop` are ignored — they are outside the take.
+
+        The display gate mutates only ``voiced`` flags (absolute verdicts);
+        final scoring re-runs a FRESH gate over the same frames, so display
+        prefixes never leak into scores.  f0 stays raw here — octave
+        correction is scoring-only.
+        """
+        samples = np.asarray(samples_16k, dtype=np.float32)
+        with self._lock:
+            if self._stopped:
+                return
+            if self._base_ms is None:
+                self._base_ms = float(song_time_first_ms)
+            self._audio_parts.append(samples)
+            self._buf = np.concatenate([self._buf, samples]) if self._buf.size else samples
+            while self._buf.size >= self._chunk_samples:
+                self._emit_chunk(self._chunk_samples, final=False)
+            # NOTE: the sub-frame tail (< frame_length at stop) is dropped;
+            # see stop().  At most one pitch window per take is lost.
+
+    def _emit_chunk(self, size: int, *, final: bool) -> None:
+        """Pitch ``size`` buffered samples as one chunk (lock must be held)."""
+        chunk = self._buf[:size]
+        t0 = self._base_ms + self._consumed_samples * 1000.0 / self._sample_rate
+        frames = self._backend.process_block(chunk, t0)
+        kept = [f for f in frames if f.song_time_ms > self._last_emitted_ms]
+        if kept:
+            self._last_emitted_ms = kept[-1].song_time_ms
+        self._raw.extend(kept)
+        if not final:
+            drop = size - self._overlap_samples
+            self._buf = self._buf[drop:]
+            self._consumed_samples += drop
+        else:
+            self._buf = np.zeros(0, dtype=np.float32)
+            self._consumed_samples += size
+        # Gate + sink run under the session lock (push order == frame order
+        # for the stateful display gate).  on_frame MUST NOT block — the UI
+        # passes a non-blocking queue put; blocking here stalls the worker.
+        if kept:
+            self._display_gate(kept)
+            for f in kept:
+                self._on_frame(f.song_time_ms, f.f0_hz, bool(f.voiced))
+
+    def stop(self) -> PerformanceResult:
+        """Stop capture, score the collected frames, persist, return result."""
+        with self._lock:
+            if self._stopped:
+                raise RuntimeError("LiveSession.stop() called twice")
+            self._stopped = True
+            frame_len = int(getattr(self._backend, "frame_length", 1024) or 1024)
+            if self._buf.size >= frame_len:
+                self._emit_chunk(int(self._buf.size), final=True)
+            raw = list(self._raw)
+            parts = list(self._audio_parts)
+        # self._stream stays bound so session.stats (xrun readout) works after stop.
+        if self._stream is not None and hasattr(self._stream, "stop"):
+            self._stream.stop()
+        raw.sort(key=lambda f: f.song_time_ms)
+        if parts:
+            audio = np.concatenate(parts).astype(np.float32)
+        else:
+            audio = np.zeros(0, dtype=np.float32)
+        return self._engine._score_raw_frames(
+            self._chart, raw, self._backend, audio, self._started_at,
+            db_path=self._db_path, trace_dir=self._trace_dir,
+            keep_audio=self._keep_audio,
+        )
+
+
 def _make_backend(config: dict) -> PitchBackend:
     """Instantiate the pitch backend from config keys.
 
@@ -238,6 +383,32 @@ class PerformanceEngine:
         if audio.size > 0:
             raw_frames = backend.process_block(audio, block_start_ms=0.0)
 
+        return self._score_raw_frames(
+            chart, raw_frames, backend, audio, started_at,
+            db_path=db_path, trace_dir=trace_dir, keep_audio=keep_audio,
+        )
+
+    def _score_raw_frames(
+        self,
+        chart: Chart,
+        raw_frames: list[PitchFrame],
+        backend: PitchBackend,
+        audio: np.ndarray,
+        started_at: str,
+        *,
+        db_path: Path | str | None = None,
+        trace_dir: Path | str | None = None,
+        keep_audio: bool | None = None,
+    ) -> PerformanceResult:
+        """Score backend pitch frames (shared by offline and live paths).
+
+        Offline calls this with whole-signal frames; live calls it at stop
+        with the frames collected block-by-block.  A FRESH VoicingGate runs
+        here in both cases, so display-time gating (live prefixes) never
+        leaks into scores.  ``started_at`` is the take start captured by
+        the caller (run_offline / start_live), not the scoring time.
+        """
+        cfg = self._config
         # -- 3. VoicingGate (phase #1) -------------------------------------
         gate = VoicingGate(cfg, hop_ms=backend.hop_ms)
         # VoicingGate.__call__ mutates each frame's .voiced in-place and
@@ -465,14 +636,93 @@ class PerformanceEngine:
             )
         return trace_path, audio_path, db_id
 
-    def start_live(self, chart: Chart) -> None:
-        """Start live capture + scoring against *chart*.
+    def start_live(
+        self,
+        chart: Chart,
+        *,
+        on_frame: Callable[[float, float, bool], None] | None = None,
+        get_position_ms: Callable[[], float] | None = None,
+        audio_config: Any | None = None,
+        input_latency_ms: float = 0.0,
+        stream_factory: Callable[[Callable[[np.ndarray, float], None]], Any] | None = None,
+        db_path: Path | str | None = None,
+        trace_dir: Path | str | None = None,
+        keep_audio: bool | None = None,
+    ) -> LiveSession:
+        """Start live capture + scoring against *chart* (commit 15.1.4).
 
-        Raises
-        ------
-        NotImplementedError
-            Staged in Commit 1; implemented in Commit 4 of 15.1.
+        Each captured 16 kHz block is pitched in the input worker thread;
+        frames are collected for the final score AND forwarded to
+        ``on_frame(song_time_ms, f0_hz, voiced)`` for the live line.
+        ``session.stop()`` scores the collected frames through the same
+        phases as :meth:`run_offline`, persists, and returns the result.
+
+        Args:
+            on_frame: UI sink (e.g. ``MainWindow.on_live_frame``).  Called
+                from the worker thread — the UI must marshal to its own
+                thread (MainWindow drains a queue in ``_tick``).
+            get_position_ms: song clock (``AudioPlayer.position_ms``).
+                Required when the engine builds the real InputStream.
+            audio_config: override for the ``audio`` config section
+                (sample_rate, blocksize, device, buffer_size_s).
+            input_latency_ms: measured loopback latency (0.0 = uncalibrated;
+                InputStream warns in that case).
+            stream_factory: ``factory(on_audio_block) -> stream`` with
+                ``start()`` / ``stop()`` / ``stats``.  Tests inject a fake;
+                production passes None for a real InputStream (needs
+                sounddevice hardware — raises without it).
+
+        Display/scoring asymmetry (documented, not a defect): the live line
+        shows gate-filtered RAW f0 with ``k_phrase=0`` (the UI holds one
+        global k; per-phrase k exists only after the phrase ends).  Scores
+        use the full octave-corrected pipeline.  An octave-down singer may
+        see red live and still score high — the results screen (per-phrase
+        k) is the source of truth.
         """
-        raise NotImplementedError("Commit 15.1.4: live mode + UI hook")
+        cfg = self._config
+        started_at = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        backend = _make_backend(cfg)
+        backend.reset()
+        session = LiveSession(
+            engine=self,
+            chart=chart,
+            backend=backend,
+            display_gate=VoicingGate(cfg, hop_ms=backend.hop_ms),
+            on_frame=on_frame or (lambda _t, _f, _v: None),
+            started_at=started_at,
+            db_path=db_path,
+            trace_dir=trace_dir,
+            keep_audio=keep_audio,
+        )
+        if stream_factory is not None:
+            stream = stream_factory(session.push_block)
+        else:
+            if get_position_ms is None:
+                raise ValueError(
+                    "start_live needs get_position_ms (song clock) unless "
+                    "stream_factory is given"
+                )
+            from singer.audio.input import AudioConfig, InputStream
+            from singer.audio.ringbuffer import RingBuffer
+
+            audio_cfg = dict(cfg.get("audio", {}))
+            if audio_config is not None:
+                audio_cfg.update(dict(audio_config))
+            sample_rate = int(audio_cfg.get("sample_rate", 48000))
+            blocksize = int(audio_cfg.get("blocksize", 256))
+            buffer_s = float(audio_cfg.get("buffer_size_s", 2.0))
+            device = audio_cfg.get("device", None)
+            stream = InputStream(
+                AudioConfig(
+                    sample_rate=sample_rate, blocksize=blocksize, device=device
+                ),
+                RingBuffer(max(1, int(round(sample_rate * buffer_s)))),
+                get_position_ms,
+                input_latency_ms=float(input_latency_ms),
+                on_audio_block=session.push_block,
+            )
+        session.attach_stream(stream)
+        stream.start()
+        return session
 
     # ------------------------------------------------------------- internal

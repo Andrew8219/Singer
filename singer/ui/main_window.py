@@ -11,6 +11,8 @@ Purpose of this screen is twofold:
 from __future__ import annotations
 
 import logging
+import queue
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,7 @@ from singer.audio.player import AudioLoadError, AudioPlayer
 from singer.chart.model import Chart
 from singer.chart.ultrastar import UltraStarParser
 from singer.config.store import ConfigStore
+from singer.engine import PerformanceEngine
 from singer.ui.pianoroll import LiveFrame, PianoRoll
 from singer.ui.results import ResultsScreen, format_score
 from singer.ui.smoothing import MedianFilter5, smooth_f0
@@ -400,6 +403,12 @@ class MainWindow(QMainWindow):
         self._raw_live_frames: list[LiveFrame] = []
         self._display_live_frames: list[LiveFrame] = []
         self._live_k_phrase = 0
+        # Live take (15.1.4): engine session + worker→GUI frame queue.
+        # The engine calls the sink from the audio worker thread, so frames
+        # land in _live_queue and _tick drains them into on_live_frame —
+        # Qt widgets are only touched on the GUI thread.
+        self._live_session = None
+        self._live_queue: queue.Queue = queue.Queue()
 
         # Results screen
         self._results_screen: ResultsScreen | None = None
@@ -415,6 +424,13 @@ class MainWindow(QMainWindow):
         self.stop_button = QPushButton("■ Стоп")
         self.stop_button.clicked.connect(self._stop)
         self.stop_button.setEnabled(False)
+        self.live_button = QPushButton("● Петь")
+        self.live_button.setToolTip(
+            "Начать живое исполнение: микрофон → линия на пианоролле, "
+            "«Стоп + оценка» посчитает баллы и сохранит take."
+        )
+        self.live_button.clicked.connect(self._toggle_live)
+        self.live_button.setEnabled(False)
 
         self.seek = QSlider(Qt.Orientation.Horizontal)
         self.seek.setRange(0, 1000)
@@ -431,6 +447,7 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         controls.addWidget(self.play_button)
         controls.addWidget(self.stop_button)
+        controls.addWidget(self.live_button)
         controls.addWidget(self.seek, 1)
         controls.addWidget(self.time_label)
         controls.addWidget(self.offset_label)
@@ -603,6 +620,7 @@ class MainWindow(QMainWindow):
             return
         self._chart_path = path
         self.roll.set_chart(self.chart)
+        self.live_button.setEnabled(True)
         self.setWindowTitle(f"Singer — {self.chart.artist} — {self.chart.title}")
 
         # The chart names its own audio file; look for it next to the .txt.
@@ -660,6 +678,110 @@ class MainWindow(QMainWindow):
         if self.player.is_loaded:
             self.player.seek(self.seek.value() / 1000.0 * self.player.duration_ms)
 
+    # ---- live take (15.1.4) --------------------------------------------
+
+    def _toggle_live(self) -> None:
+        if self._live_session is not None:
+            self._stop_live_and_score()
+        else:
+            self._start_live()
+
+    def _start_live(self) -> None:
+        """Начать живое исполнение: плеер + микрофон + движок."""
+        if self.chart is None:
+            return
+        store = _load_config_store()
+        engine = PerformanceEngine(store)
+        try:
+            sr, bs, dev_id, dev_name = self._current_audio_params()
+        except Exception as exc:
+            QMessageBox.warning(self, "Live недоступен", f"{exc}")
+            return
+        try:
+            yaml_path = _project_root() / "config" / "devices.yaml"
+            latency = read_latency_from_yaml(yaml_path, dev_id, dev_name, sr, bs)
+        except Exception:
+            latency = None
+        if self.player.is_loaded:
+            get_position_ms = self.player.position_ms
+        else:
+            # Без минусовки часы тикают от старта take.
+            wall_t0 = time.monotonic()
+            get_position_ms = lambda: (time.monotonic() - wall_t0) * 1000.0  # noqa: E731
+        # Свежий take: чистим линию прошлого исполнения.
+        self._raw_live_frames = []
+        self._display_live_frames = []
+        self._live_k_phrase = 0
+        self._median_filter.reset()
+        self.roll.set_live_data([], 0)
+        while not self._live_queue.empty():
+            try:
+                self._live_queue.get_nowait()
+            except queue.Empty:
+                break
+        if self.player.is_loaded and not self.player.is_playing:
+            try:
+                self.player.play()
+            except AudioLoadError as exc:
+                QMessageBox.critical(self, "Ошибка воспроизведения", str(exc))
+                return
+        try:
+            self._live_session = engine.start_live(
+                self.chart,
+                on_frame=lambda t, f, v: self._live_queue.put((t, f, v)),
+                get_position_ms=get_position_ms,
+                input_latency_ms=float(latency) if latency is not None else 0.0,
+            )
+        except Exception as exc:
+            self.player.stop()
+            QMessageBox.critical(
+                self, "Микрофон недоступен",
+                f"Не удалось открыть устройство ввода:\n{exc}",
+            )
+            return
+        self.live_button.setText("■ Стоп + оценка")
+        self.status.setText("Пою… live идёт. «Стоп + оценка» — посчитать баллы.")
+
+    def _stop_live_and_score(self) -> None:
+        """Остановить take, посчитать и показать оценку."""
+        session, self._live_session = self._live_session, None
+        self.live_button.setText("● Петь")
+        try:
+            self.player.stop()
+        except Exception:
+            pass
+        if session is None:
+            return
+        try:
+            result = session.stop()
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка скоринга", f"{exc}")
+            self.status.setText("Ошибка live-скоринга")
+            return
+        stats = session.stats
+        xruns = stats.xrun_count if stats is not None and hasattr(stats, "xrun_count") else 0
+        total = result.score.score if result.score else None
+        scored = result.score.n_notes_scored if result.score else 0
+        self.status.setText(
+            f"Итог {format_score(total)} · нот оценено: {scored} · xrun: {xruns}"
+        )
+        QMessageBox.information(
+            self, "Оценка исполнения",
+            f"Итог: {format_score(total)}\n"
+            f"Нот оценено: {scored}\n"
+            f"xrun за take: {xruns}\n"
+            f"Take #{result.db_id} сохранён.",
+        )
+
+    def _drain_live_queue(self) -> None:
+        """Перенести кадры из worker-потока в GUI-поток (вызывается из _tick)."""
+        for _ in range(600):
+            try:
+                t, f, v = self._live_queue.get_nowait()
+            except queue.Empty:
+                break
+            self.on_live_frame(float(t), float(f), bool(v))
+
     # ---- live audio ----------------------------------------------------
 
     def on_live_frame(self, song_time_ms: float, f0_hz: float,
@@ -711,6 +833,8 @@ class MainWindow(QMainWindow):
     # ---- frame ---------------------------------------------------------
 
     def _tick(self) -> None:
+        if self._live_session is not None:
+            self._drain_live_queue()
         pos = self.player.position_ms()
         # Draw slightly behind the sound when the driver under-reports latency.
         self.roll.set_position(pos - self.display_offset_ms)
