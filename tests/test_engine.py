@@ -583,3 +583,119 @@ def test_config_weights_move_total_score(tmp_path):
         f"pitch-heavy total={heavy_total:.2f}: конфиг не влияет на оценки"
     )
 
+
+# ---------------------------------------------------------------------------
+# 15.4 — deterministic scoring regression tests (NOT optional, 17.3 criterion)
+# ---------------------------------------------------------------------------
+# Five reference scenarios.  Each is a (chart, wav_path, label) tuple;
+# the test runs run_offline 3× on the same inputs and verifies the
+# total AND every note final_score are bitwise-identical via struct.pack.
+# Behavioral expectations per scenario are asserted in the same test so
+# the tuple doubles as a 15.3 scenario regression.
+
+import struct
+
+
+def _pack_score(score: Any) -> bytes:
+    """Bitwise fingerprint of a PerformanceScore (total + per-note finals)."""
+    total = score.score if score.score is not None else float("nan")
+    finals = tuple(
+        ns.final_score if ns.final_score is not None else float("nan")
+        for ns in (score.note_scores or [])
+    )
+    return struct.pack(f"<d{len(finals)}d", total, *finals)
+
+
+_REFERENCE_SCENARIOS: list[tuple[str, float]] = [
+    ("perfect", 95.0),
+    ("offset_pitch_30c", 50.0),
+    ("transpose_12", 90.0),
+    ("delayed_300ms", 50.0),
+    ("vibrato_6hz_60c", 75.0),
+]
+
+
+@pytest.mark.parametrize("label,lo", _REFERENCE_SCENARIOS, ids=lambda x: x if isinstance(x, str) else None)
+def test_deterministic_regression_tuples(tmp_path, label: str, lo: float) -> None:
+    """5 reference tuples × 3 offline runs: bitwise-identical scores (Prop 11).
+
+    Each tuple is a (chart, WAV) pair rendered deterministically.
+    Three consecutive run_offline calls on the SAME files must produce
+    bitwise-equal totals and per-note final_scores (struct.pack '<dN d').
+    Behavioral expectations per scenario are also asserted so each tuple
+    doubles as a 15.3 scenario regression.
+    """
+    from singer.scoring.vibrato import VibratoResult
+    from tests.fixtures.singer import SyntheticSinger
+
+    if label == "perfect":
+        singer = SyntheticSinger.with_notes([(500, 1000, 69)]).perfect()
+    elif label == "offset_pitch_30c":
+        singer = SyntheticSinger.with_notes([(500, 1000, 69)]).perfect().offset_pitch(cents=30.0)
+    elif label == "transpose_12":
+        singer = SyntheticSinger.with_notes([(500, 1000, 69)]).perfect().transpose(semitones=12)
+    elif label == "delayed_300ms":
+        singer = SyntheticSinger.with_notes([(500, 1000, 69)]).perfect().delayed(ms=300.0)
+        _delayed_rhythm_lo = 60.0
+    elif label == "vibrato_6hz_60c":
+        singer = SyntheticSinger.with_notes([(500, 1000, 69)]).perfect().vibrato(depth_cents=60.0, rate_hz=6.0)
+    else:
+        raise ValueError(label)
+
+    chart, wav = singer.render(tmp_path, stem=f"regression_{label}")
+    runs = [SyntheticSinger.run_offline(wav, chart) for _ in range(3)]
+    bits = [_pack_score(r.score) for r in runs]
+    assert len(set(bits)) == 1, (
+        f"regression '{label}': 3 runs produced different scores: "
+        + ", ".join(f"run{i}={b.hex()}" for i, b in enumerate(bits))
+    )
+
+    # Behavioral expectations (15.3 scenarios)
+    total = runs[0].score.score
+    assert total is not None and total >= lo, (
+        f"regression '{label}': total {total} below expected {lo}"
+    )
+    if label == "perfect":
+        assert runs[0].score.n_notes_scored >= 1
+    if label == "offset_pitch_30c":
+        pitched = [ns for ns in runs[0].score.note_scores if ns and ns.pitch_score is not None]
+        if pitched:
+            assert 55.0 <= pitched[0].pitch_score <= 75.0, (
+                f"pitch_score={pitched[0].pitch_score} outside 55-75 for +30c"
+            )
+    if label == "transpose_12":
+        # Octave accepted → pitch error small → total high.
+        # A rejected +12 (k=0 held) would put every note ~1200 c off
+        # and drive total well below 50.
+        assert total >= 90.0, (
+            f"transpose +12 total={total}: octave likely rejected"
+        )
+    if label == "delayed_300ms":
+        rhy = [
+            ns.rhythm_score for ns in runs[0].score.note_scores
+            if ns and ns.rhythm_score is not None
+        ]
+        pit = [
+            ns.pitch_score for ns in runs[0].score.note_scores
+            if ns and ns.pitch_score is not None
+        ]
+        assert rhy and any(r < 70 for r in rhy), (
+            f"rhythm_scores={rhy}: expected some < 70 for +300ms delay"
+        )
+        assert pit and all(p >= 90 for p in pit), (
+            f"pitch_scores={pit}: expected >= 90 for +300ms delay (timing only)"
+        )
+    if label == "vibrato_6hz_60c":
+        vibratos = [
+            ns for ns in runs[0].score.note_scores
+            if ns and ns.vibrato_detected
+        ]
+        assert vibratos, "6 Hz / 60c vibrato not detected"
+        stable = [
+            ns.stability_score for ns in runs[0].score.note_scores
+            if ns and ns.stability_score is not None
+        ]
+        assert stable and all(s >= 90 for s in stable), (
+            f"stability={stable} expected >= 90 for 6 Hz / 60c vibrato"
+        )
+
