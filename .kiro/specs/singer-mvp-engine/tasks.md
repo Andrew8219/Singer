@@ -620,6 +620,18 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-10, part 4 — live perf fix (freeze at ~24 s, O(N²)):
+  on_live_frame re-smoothed the whole history per frame (100 Hz × N +
+  2400 LiveFrame allocs + full-history repaint each time).  Fixed:
+  incremental MedianFilter5.add (output identical to batch smooth_f0,
+  pinned by test), numpy ring LiveTrace (30 s + batch trim, amortized O(1)
+  append), no update() from the data path (60 Hz timer repaints),
+  bisect window slicing + index-range segments in paint (O(visible)),
+  bisect _find_active_live_frame.  Guard: 1000-vs-10000 ratio < 30
+  (old pattern measured 3.95× per doubling = quadratic; new 0.016 s →
+  0.070 s).  Real song check (190 s, 331 notes, 2111 blocks): live session
+  1.00 s, 9917 sung frames forwarded, 10 paints 17 ms total, trace 3691 ≤
+  4024 bound; line verified on screenshot through the real window path.
 - Session log 2026-09-10, part 3 — 15.1 commit 4 (live mode + UI hook):
   PerformanceEngine.start_live(chart, on_frame/song-clock/stream-factory) →
   LiveSession (worker-thread pitch per block, gated frames to the sink,

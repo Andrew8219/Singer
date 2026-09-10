@@ -124,6 +124,38 @@ def test_live_stop_matches_offline_total(tmp_path):
     )
 
 
+def test_live_frames_land_in_display_trace(tmp_path):
+    """Delivery (item 7): session frames reach a LiveTrace like the roll's.
+
+    Same sink contract main_window uses (sink → trace.append): after a
+    live take, the visible-window slice at a note time is non-empty and
+    segments into a drawable voiced range.  Catches frames lost between
+    LiveSession and the piano roll.
+    """
+    from singer.ui.pianoroll import LiveTrace, segment_live_arrays
+
+    trace = LiveTrace(keep_ms=30000.0, hop_ms=10.0)
+    singer = SyntheticSinger.with_notes(LIVE_NOTES).perfect()
+    chart, wav = singer.render(tmp_path, stem="delivery")
+    blocks = _blocks_from_wav(wav)
+    engine = PerformanceEngine(ConfigStore())
+    session = engine.start_live(
+        chart,
+        on_frame=lambda t, f, v: trace.append(t, f, v),
+        stream_factory=lambda cb: FakeStream(blocks, cb),
+        db_path=tmp_path / "takes.db",
+        trace_dir=tmp_path / "traces",
+        keep_audio=False,
+    )
+    result = session.stop()
+    assert result.score.score is not None and result.score.score > 0
+    assert len(trace) > 100, "frames lost between session and display trace"
+    t, f, v = trace.window(800.0, 4000.0, 1.0 / 3.0)
+    assert len(t) > 0, "visible window empty although frames were delivered"
+    ranges = segment_live_arrays(t, f, v, hop_ms=10.0, gap_hops=3)
+    assert len(ranges) >= 1, "no drawable voiced segment in the window"
+
+
 def test_live_double_stop_raises(tmp_path):
     """Second stop() raises — no silent second DB row."""
     from singer.storage.db import PerformanceDB

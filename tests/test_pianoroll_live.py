@@ -240,7 +240,65 @@ def test_unvoiced_frames_not_drawn():
 
 
 # ---------------------------------------------------------------------------
-# 6. No heavy computation in paintEvent
+# 6. LiveTrace: bounded ring, bisect window, array segmentation
+# ---------------------------------------------------------------------------
+
+def test_live_trace_bounded_history():
+    """200 s of frames at 10 ms hop: stored count stays ~30 s + margin."""
+    from singer.ui.pianoroll import LIVE_KEEP_MS, LIVE_TRIM_MARGIN_FRAMES, LiveTrace
+
+    trace = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=10.0)
+    for i in range(20000):
+        trace.append(i * 10.0, 440.0, True)
+    keep_n = int(round(LIVE_KEEP_MS / 10.0))
+    assert len(trace) <= keep_n + LIVE_TRIM_MARGIN_FRAMES, (
+        f"trace grew to {len(trace)}, bound is {keep_n + LIVE_TRIM_MARGIN_FRAMES}"
+    )
+    assert len(trace) >= keep_n - 10
+    # Oldest kept frame is recent, not song start.
+    assert trace.times[0] > 150000.0
+
+
+def test_live_trace_window_bisects():
+    """window() returns only frames around the visible span."""
+    from singer.ui.pianoroll import LiveTrace
+
+    trace = LiveTrace(keep_ms=30000.0, hop_ms=10.0)
+    for i in range(1000):
+        trace.append(i * 10.0, 440.0, True)
+    t, f, v = trace.window(5000.0, 4000.0, 1.0 / 3.0)
+    assert len(t) > 0
+    assert t[0] >= 5000.0 - 4000.0 / 3.0 - 1e-9
+    assert t[-1] <= 5000.0 + 4000.0 * (2.0 / 3.0) + 1e-9
+    assert len(t) < len(trace)
+
+
+def test_segment_arrays_match_frame_lists():
+    """Array segmentation == legacy list segmentation on the same data."""
+    import numpy as np
+
+    from singer.ui.pianoroll import segment_live_arrays, segment_live_frames
+
+    frames = [
+        LiveFrame(song_time_ms=1000.0, f0_hz=440.0, voiced=True),
+        LiveFrame(song_time_ms=1010.0, f0_hz=441.0, voiced=True),
+        LiveFrame(song_time_ms=1020.0, f0_hz=0.0, voiced=False),
+        LiveFrame(song_time_ms=2000.0, f0_hz=442.0, voiced=True),
+        LiveFrame(song_time_ms=2010.0, f0_hz=443.0, voiced=True),
+    ]
+    legacy = segment_live_frames(frames, hop_ms=10.0, gap_hops=3)
+    t = np.array([lf.song_time_ms for lf in frames])
+    f = np.array([lf.f0_hz for lf in frames])
+    v = np.array([lf.voiced for lf in frames])
+    ranges = segment_live_arrays(t, f, v, hop_ms=10.0, gap_hops=3)
+    assert ranges == [(0, 3), (3, 5)]
+    assert [[lf.song_time_ms for lf in seg] for seg in legacy] == [
+        [1000.0, 1010.0], [2000.0, 2010.0],
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 7. No heavy computation in paintEvent
 # ---------------------------------------------------------------------------
 
 def test_no_scoring_in_paint_path():

@@ -12,8 +12,10 @@ syllable (Req 1.5), so ``"".join`` reproduces the lyric exactly while
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 
+import numpy as np
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
@@ -53,6 +55,143 @@ class LiveFrame:
     voiced: bool
 
 
+# Display history bound: the roll only ever draws the visible window
+# (ViewConfig.window_ms = 4 s), so it keeps no more than this much.
+# Full per-frame history for scoring lives in LiveSession, not here.
+LIVE_KEEP_MS = 30000.0
+
+# Batch watermark for history trimming: when the trace grows past
+# keep + margin, the oldest frames are dropped back down to keep.
+# Trimming is O(N) but happens at most once per `margin` appends,
+# so appends stay amortized O(1) instead of degrading to O(N²).
+LIVE_TRIM_MARGIN_FRAMES = 1024
+
+
+class LiveTrace:
+    """Bounded ring of display-only live pitch samples (numpy, no Qt).
+
+    Parallel ``times_ms`` / ``f0_hz`` / ``voiced`` arrays with doubling
+    growth (amortized O(1) append) and batched trimming to the last
+    ``keep_ms`` (amortized O(1)).  Times must be non-decreasing —
+    true for both the backend grid and the engine superblock dedupe.
+    """
+
+    def __init__(self, keep_ms: float = LIVE_KEEP_MS, hop_ms: float = 10.0) -> None:
+        if hop_ms <= 0:
+            raise ValueError(f"hop_ms must be positive, got {hop_ms!r}")
+        self._keep_ms = float(keep_ms)
+        self._keep_n = max(64, int(round(keep_ms / hop_ms)))
+        cap = 1024
+        while cap < self._keep_n + LIVE_TRIM_MARGIN_FRAMES:
+            cap *= 2
+        self._cap = cap
+        self._t = np.zeros(cap, dtype=np.float64)
+        self._f = np.zeros(cap, dtype=np.float64)
+        self._v = np.zeros(cap, dtype=bool)
+        self._n = 0
+
+    def __len__(self) -> int:
+        return self._n
+
+    @property
+    def capacity_frames(self) -> int:
+        """Upper bound on stored frames (keep + one trim margin)."""
+        return self._keep_n + LIVE_TRIM_MARGIN_FRAMES
+
+    def append(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
+        if self._n == self._cap:
+            self._grow()
+        self._t[self._n] = song_time_ms
+        self._f[self._n] = f0_hz
+        self._v[self._n] = bool(voiced)
+        self._n += 1
+        if self._n >= self._keep_n + LIVE_TRIM_MARGIN_FRAMES:
+            self._trim()
+
+    def _grow(self) -> None:
+        new_cap = self._cap * 2
+        t = np.zeros(new_cap, dtype=np.float64)
+        f = np.zeros(new_cap, dtype=np.float64)
+        v = np.zeros(new_cap, dtype=bool)
+        t[:self._n] = self._t[:self._n]
+        f[:self._n] = self._f[:self._n]
+        v[:self._n] = self._v[:self._n]
+        self._t, self._f, self._v = t, f, v
+        self._cap = new_cap
+
+    def _trim(self) -> None:
+        drop = self._n - self._keep_n
+        if drop <= 0:
+            return
+        self._t[:self._keep_n] = self._t[drop:self._n]
+        self._f[:self._keep_n] = self._f[drop:self._n]
+        self._v[:self._keep_n] = self._v[drop:self._n]
+        self._n = self._keep_n
+
+    def clear(self) -> None:
+        self._n = 0
+
+    @property
+    def times(self) -> np.ndarray:
+        """Live portion of the time axis (non-decreasing)."""
+        return self._t[:self._n]
+
+    def frame_at(self, i: int) -> LiveFrame:
+        """One frame as a dataclass (rare paths only, not paint)."""
+        return LiveFrame(
+            song_time_ms=float(self._t[i]),
+            f0_hz=float(self._f[i]),
+            voiced=bool(self._v[i]),
+        )
+
+    def window(
+        self, now_ms: float, window_ms: float, cursor_fraction: float,
+        margin_ms: float = 0.0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Slice frames around the visible window (bisect, O(log N))."""
+        left = now_ms - window_ms * cursor_fraction - margin_ms
+        right = now_ms + window_ms * (1.0 - cursor_fraction) + margin_ms
+        t = self._t[:self._n]
+        lo = bisect_left(t, left, 0, self._n)
+        hi = bisect_right(t, right, lo, self._n)
+        return t[lo:hi], self._f[lo:hi], self._v[lo:hi]
+
+
+def segment_live_arrays(
+    times_ms: np.ndarray,
+    f0_hz: np.ndarray,
+    voiced: np.ndarray,
+    *,
+    hop_ms: float,
+    gap_hops: int,
+) -> list[tuple[int, int]]:
+    """Split voiced samples into segments; returns index ranges [lo, hi).
+
+    Same pause rule as :func:`segment_live_frames` (gap counted in frames,
+    unvoiced excluded) but on parallel arrays — no per-frame allocation,
+    so paintEvent stays O(visible) instead of O(history).
+    """
+    gap_threshold_ms = gap_hops * hop_ms
+    ranges: list[tuple[int, int]] = []
+    start: int | None = None
+    prev = -1
+    n = len(times_ms)
+    for i in range(n):
+        # Unvoiced holes neither break a segment nor reset the gap clock:
+        # the gap is measured between consecutive VOICED samples (as before).
+        if not voiced[i] or f0_hz[i] <= 0:
+            continue
+        if start is None:
+            start = i
+        elif times_ms[i] - times_ms[prev] > gap_threshold_ms:
+            ranges.append((start, i))
+            start = i
+        prev = i
+    if start is not None:
+        ranges.append((start, n))
+    return ranges
+
+
 def segment_live_frames(
     frames: list[LiveFrame],
     *,
@@ -66,21 +205,20 @@ def segment_live_frames(
     pause and breaks the line.  Counting in frames — not in ms —
     keeps the rule correct when the backend hop changes (yin 10 ms
     vs swiftf0_onnx 16 ms).  Unvoiced frames are excluded entirely.
+
+    Thin wrapper over :func:`segment_live_arrays` (single pause rule).
     """
-    voiced = [lf for lf in frames if lf.voiced and lf.f0_hz > 0]
-    if not voiced:
+    if not frames:
         return []
-    gap_threshold_ms = gap_hops * hop_ms
-    segments: list[list[LiveFrame]] = []
-    current: list[LiveFrame] = [voiced[0]]
-    for i in range(1, len(voiced)):
-        if voiced[i].song_time_ms - voiced[i - 1].song_time_ms > gap_threshold_ms:
-            segments.append(current)
-            current = [voiced[i]]
-        else:
-            current.append(voiced[i])
-    segments.append(current)
-    return segments
+    t = np.array([lf.song_time_ms for lf in frames], dtype=np.float64)
+    f = np.array([lf.f0_hz for lf in frames], dtype=np.float64)
+    v = np.array([lf.voiced for lf in frames], dtype=bool)
+    out: list[list[LiveFrame]] = []
+    for lo, hi in segment_live_arrays(t, f, v, hop_ms=hop_ms, gap_hops=gap_hops):
+        seg = [frames[j] for j in range(lo, hi) if frames[j].voiced and frames[j].f0_hz > 0]
+        if seg:
+            out.append(seg)
+    return out
 
 
 class PianoRoll(QWidget):
@@ -96,7 +234,8 @@ class PianoRoll(QWidget):
         self._now_ms = 0.0
         self._font = QFont()
         self._font.setPointSize(11)
-        self._live_frames: list[LiveFrame] = []
+        # Display-only history: bounded ring (full trace lives in LiveSession).
+        self._live = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=hop_ms)
         self._k_phrase = 0
         self._active_expected_hz: float | None = None
         # Frame spacing of the pitch backend driving the overlay
@@ -115,20 +254,33 @@ class PianoRoll(QWidget):
         self._now_ms = now_ms
         self.update()
 
+    def append_live_frame(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
+        """Append one display frame (amortized O(1), no repaint).
+
+        Repaints are driven by the 60 Hz timer via set_position — never
+        from the data path, which runs up to ~100 Hz from a worker thread.
+        """
+        self._live.append(float(song_time_ms), float(f0_hz), bool(voiced))
+
+    def set_live_k(self, k_phrase: int) -> None:
+        """Update the octave reference for line colouring (no repaint)."""
+        self._k_phrase = int(k_phrase)
+
     def set_live_data(
         self,
         frames: list[LiveFrame],
         k_phrase: int = 0,
     ) -> None:
-        """Set the live F0 frames for the overlay.
+        """Bulk-load the live F0 overlay (tests, take reset). No repaint.
 
         Does NOT store smoothed values — the caller is responsible
         for pre-smoothing for display only.  These frames are not
         passed to the scorer.
         """
-        self._live_frames = frames
+        self._live.clear()
+        for lf in frames:
+            self._live.append(lf.song_time_ms, lf.f0_hz, lf.voiced)
         self._k_phrase = k_phrase
-        self.update()
 
     @property
     def geometry_model(self) -> PianoRollGeometry | None:
@@ -157,19 +309,32 @@ class PianoRoll(QWidget):
             return COLOR_RED
 
     def _find_active_live_frame(self) -> LiveFrame | None:
-        """Find the live frame closest to the current time."""
-        if not self._live_frames:
+        """First live frame at/after the current time (bisect, O(log N))."""
+        t = self._live.times
+        if len(t) == 0:
             return None
-        # Binary-ish search: find frame with song_time_ms closest to _now_ms
-        for lf in self._live_frames:
-            if lf.song_time_ms >= self._now_ms:
-                return lf
-        return self._live_frames[-1] if self._live_frames else None
+        i = bisect_left(t, self._now_ms, 0, len(t))
+        if i >= len(t):
+            i = len(t) - 1
+        return self._live.frame_at(i)
 
-    def _segments_for_live_f0(self) -> list[list[LiveFrame]]:
-        """Split live frames into voiced segments with gaps for silence."""
-        return segment_live_frames(
-            self._live_frames,
+    def _live_window(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Display frames around the visible window (bisect, O(log N))."""
+        cfg = self._geometry.config if self._geometry is not None else None
+        window_ms = cfg.window_ms if cfg is not None else 4000.0
+        cursor = cfg.cursor_fraction if cfg is not None else 1.0 / 3.0
+        return self._live.window(
+            self._now_ms, window_ms, cursor,
+            margin_ms=self._live_gap_hops * self._hop_ms,
+        )
+
+    def _segments_for_live_f0(self) -> tuple[
+        tuple[np.ndarray, np.ndarray, np.ndarray], list[tuple[int, int]]
+    ]:
+        """Window slice + its voiced index ranges (both O(visible))."""
+        wt, wf, wv = self._live_window()
+        return (wt, wf, wv), segment_live_arrays(
+            wt, wf, wv,
             hop_ms=self._hop_ms,
             gap_hops=self._live_gap_hops,
         )
@@ -225,35 +390,36 @@ class PianoRoll(QWidget):
     def _draw_live_f0(self, painter, geo, width, height) -> None:
         """Draw the live F0 line with pitch-error colouring.
 
-        Segments are broken at pauses. Unvoiced frames are skipped.
-        No allocation in this path — uses pre-computed segments.
+        Works on the visible-window slice only (bisect) — cost is
+        O(visible frames), never O(history).  Segments are index ranges;
+        unvoiced holes inside a range are skipped when building points
+        (the line connects across them, as before).
         """
-        segments = self._segments_for_live_f0()
-        if not segments:
+        (wt, wf, _wv), ranges = self._segments_for_live_f0()
+        if not ranges:
             return
 
         row = geo.row_height(height)
         line_h = max(2.0, row * 0.3)
 
-        for segment in segments:
-            if len(segment) < 2:
-                continue
+        for lo, hi in ranges:
             pts = []
-            for lf in segment:
+            for j in range(lo, hi):
+                if not _wv[j] or wf[j] <= 0:
+                    continue
                 # Find the active note's expected pitch at this time
-                active_note = geo.active_note(lf.song_time_ms)
+                active_note = geo.active_note(float(wt[j]))
                 if active_note is None:
                     continue
                 expected_hz = self._expected_hz_for_note(active_note.midi)
-                err_cents = self._error_cents(lf.f0_hz, expected_hz)
+                err_cents = self._error_cents(float(wf[j]), expected_hz)
                 colour = self._color_for_error(err_cents)
                 y = geo.midi_to_y(active_note.midi, height)
-                x = geo.time_to_x(lf.song_time_ms, self._now_ms, width)
+                x = geo.time_to_x(float(wt[j]), self._now_ms, width)
                 pts.append((x, y, colour))
 
             if len(pts) < 2:
                 continue
-            pen = QPen(pts[0][2], int(line_h))
             for i in range(len(pts) - 1):
                 x0 = int(pts[i][0])
                 y0 = int(pts[i][1])

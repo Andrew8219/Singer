@@ -1,62 +1,112 @@
 """Tests for MainWindow.on_live_frame without a QApplication (Req 23.1–23.9).
 
-Covers:
-    on_live_frame applies display-only smoothing and forwards frames
-    to the piano roll.  Regression: main_window imported DISPLAY_DELAY_MS
-    (unused) instead of smooth_f0, so any live frame raised NameError.
+Contract (perf fix): on_live_frame is O(1) amortized — one median step
+over the last 5 raw values (MedianFilter5.add), one ring append, no
+repaint.  History smoothing over the whole array on every frame is the
+O(N²) bug that froze the UI at ~24 s; these tests pin the incremental
+path, including output equivalence with smooth_f0.
 """
 
 from __future__ import annotations
 
+import time
 import types
 
+import pytest
+
 from singer.ui import main_window as mw
-from singer.ui.smoothing import smooth_f0
+from singer.ui.smoothing import MedianFilter5, smooth_f0
 
 
-def test_smooth_f0_imported_in_main_window():
-    """smooth_f0 must resolve in main_window's namespace."""
-    assert mw.smooth_f0 is smooth_f0
+def test_median_filter_imported_in_main_window():
+    """MedianFilter5 must resolve in main_window's namespace."""
+    assert mw.MedianFilter5 is MedianFilter5
 
 
 def _make_self_stub() -> tuple[types.SimpleNamespace, dict]:
     """A minimal stand-in for MainWindow state used by on_live_frame."""
-    captured: dict = {}
+    appended: list[tuple[float, float, bool]] = []
+    stored: dict = {"k": None}
 
     class _RollStub:
-        def set_live_data(self, frames, k_phrase=0):
-            captured["frames"] = frames
-            captured["k_phrase"] = k_phrase
+        def append_live_frame(self, t, f0, voiced):
+            appended.append((t, f0, voiced))
+
+        def set_live_k(self, k):
+            stored["k"] = k
 
     return (
         types.SimpleNamespace(
             _live_k_phrase=0,
-            _raw_live_frames=[],
-            _display_live_frames=[],
+            _median_filter=MedianFilter5(),
             roll=_RollStub(),
         ),
-        captured,
+        {"appended": appended, "stored": stored},
     )
 
 
-def test_on_live_frame_forwards_smoothed_frames():
-    """on_live_frame smooths for display only and forwards to the roll."""
+def test_on_live_frame_forwards_incremental_frames():
+    """Frames reach the roll one-by-one with timeline intact."""
     self_ns, captured = _make_self_stub()
     for i in range(6):
         mw.MainWindow.on_live_frame(self_ns, 1000.0 + i * 10.0, 440.0, True, 0)
 
-    assert len(captured["frames"]) == 6
-    assert captured["k_phrase"] == 0
-    # Smoothed values are floats on the same timeline.
-    assert [f.song_time_ms for f in captured["frames"]] == [
-        1000.0 + i * 10.0 for i in range(6)
-    ]
+    appended = captured["appended"]
+    assert len(appended) == 6
+    assert [t for t, _f, _v in appended] == [1000.0 + i * 10.0 for i in range(6)]
+    assert captured["stored"]["k"] == 0
+    assert all(v is True for _t, _f, v in appended)
 
 
 def test_on_live_frame_marks_unvoiced():
     """Unvoiced input is stored as (t, 0.0, False), never smoothed into song."""
     self_ns, captured = _make_self_stub()
     mw.MainWindow.on_live_frame(self_ns, 1000.0, 0.0, False, 0)
-    assert len(captured["frames"]) == 1
-    assert captured["frames"][0].voiced is False
-    assert captured["frames"][0].f0_hz == 0.0
+    appended = captured["appended"]
+    assert len(appended) == 1
+    t, f0, voiced = appended[0]
+    assert voiced is False
+    assert f0 == 0.0
+
+
+def test_incremental_smoothing_matches_batch():
+    """Per-frame add() output == smooth_f0 over the whole history.
+
+    Locks the claim that the O(1) path draws exactly what the old O(N)
+    path drew — a perf fix must not change the picture.
+    """
+    import numpy as np
+
+    raw = [440.0, 442.0, 438.0, 445.0, 435.0, 441.0, 439.0, 443.0, 437.0, 444.0]
+    self_ns, captured = _make_self_stub()
+    for i, v in enumerate(raw):
+        mw.MainWindow.on_live_frame(self_ns, 1000.0 + i * 10.0, v, True, 0)
+    got = [f for _t, f, _v in captured["appended"]]
+    want = list(smooth_f0(np.array(raw, dtype=np.float64)))
+    assert len(got) == len(want)
+    for i, (g, w) in enumerate(zip(got, want)):
+        assert g == pytest.approx(w), f"frame {i}: {g!r} != {w!r}"
+
+
+def test_on_live_frame_amortized_constant_time():
+    """1000 vs 10000 frames: total time ratio ≈ 10 (linear), not ≈ 100.
+
+    Kills any return of whole-history recomputation: O(N²) total work
+    gives a ratio near 100, amortized O(1) per frame gives near 10.
+    Band < 30 leaves room for timer noise but not for quadratic blowup.
+    """
+    def feed(n: int) -> float:
+        self_ns, _captured = _make_self_stub()
+        start = time.perf_counter()
+        for i in range(n):
+            mw.MainWindow.on_live_frame(self_ns, i * 10.0, 440.0, True, 0)
+        return time.perf_counter() - start
+
+    t1k = feed(1000)
+    t10k = feed(10000)
+    assert t10k > 0 and t1k > 0
+    ratio = t10k / t1k
+    assert ratio < 30.0, (
+        f"time(10000)/time(1000) = {ratio:.1f}: per-frame cost grows "
+        f"with history (want < 30, linear gives ~10)"
+    )

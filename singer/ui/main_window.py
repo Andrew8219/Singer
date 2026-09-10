@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -34,9 +33,9 @@ from singer.chart.model import Chart
 from singer.chart.ultrastar import UltraStarParser
 from singer.config.store import ConfigStore
 from singer.engine import PerformanceEngine
-from singer.ui.pianoroll import LiveFrame, PianoRoll
+from singer.ui.pianoroll import PianoRoll
 from singer.ui.results import ResultsScreen, format_score
-from singer.ui.smoothing import MedianFilter5, smooth_f0
+from singer.ui.smoothing import MedianFilter5
 
 logger = logging.getLogger(__name__)
 
@@ -398,10 +397,9 @@ class MainWindow(QMainWindow):
         # into config/default.yaml as ui.display_offset_ms.
         self.display_offset_ms = float(_load_display_offset())
 
-        # Live F0 display: raw frames + display-only median filter
+        # Live F0 display: incremental median filter feeding the roll's
+        # bounded ring (full history lives in LiveSession, not here).
         self._median_filter = MedianFilter5()
-        self._raw_live_frames: list[LiveFrame] = []
-        self._display_live_frames: list[LiveFrame] = []
         self._live_k_phrase = 0
         # Live take (15.1.4): engine session + worker→GUI frame queue.
         # The engine calls the sink from the audio worker thread, so frames
@@ -709,8 +707,6 @@ class MainWindow(QMainWindow):
             wall_t0 = time.monotonic()
             get_position_ms = lambda: (time.monotonic() - wall_t0) * 1000.0  # noqa: E731
         # Свежий take: чистим линию прошлого исполнения.
-        self._raw_live_frames = []
-        self._display_live_frames = []
         self._live_k_phrase = 0
         self._median_filter.reset()
         self.roll.set_live_data([], 0)
@@ -803,24 +799,18 @@ class MainWindow(QMainWindow):
         k_phrase : int
             Octave correction for the current phrase.
         """
+        # O(1) per frame: one median step over the last 5 raw values
+        # (identical output to smooth_f0 over the whole history, which
+        # loops the same add() in order), one ring append, no repaint —
+        # repaints are driven by the 60 Hz timer via set_position.
         self._live_k_phrase = k_phrase
-        if voiced and f0_hz > 0:
-            self._raw_live_frames.append(
-                LiveFrame(song_time_ms, f0_hz, voiced)
-            )
-        else:
-            self._raw_live_frames.append(
-                LiveFrame(song_time_ms, 0.0, False)
-            )
-        # Apply display-only median filter
-        if self._raw_live_frames:
-            f0_vals = np.array([lf.f0_hz for lf in self._raw_live_frames])
-            smoothed = smooth_f0(f0_vals)
-            self._display_live_frames = [
-                LiveFrame(lf.song_time_ms, float(s), lf.voiced)
-                for lf, s in zip(self._raw_live_frames, smoothed)
-            ]
-        self.roll.set_live_data(self._display_live_frames, k_phrase)
+        sung = bool(voiced) and f0_hz > 0
+        raw = float(f0_hz) if sung else 0.0
+        smoothed = self._median_filter.add(raw)
+        shown = float(smoothed) if smoothed is not None else raw
+        self.roll.append_live_frame(
+            float(song_time_ms), shown if sung else 0.0, sung)
+        self.roll.set_live_k(k_phrase)
 
     def _toggle_results(self) -> None:
         """Show/hide the results screen."""
