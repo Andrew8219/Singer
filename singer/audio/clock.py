@@ -54,6 +54,7 @@ class PlaybackClock:
     @property
     def written_ms(self) -> float:
         """Position of the most recently written frame (runs ahead of sound)."""
+        # math constant: 1000.0 converts frames-per-second into ms (samples → ms)
         return self._start_offset_ms + self._frames_written * 1000.0 / self.sample_rate
 
     def position_ms(self) -> float:
@@ -68,4 +69,5 @@ class PlaybackClock:
 
     def frame_index(self) -> int:
         """Index into the decoded audio of the next frame to write."""
+        # math constant: 1000.0 converts ms into samples (ms → samples)
         return int(round(self._start_offset_ms * self.sample_rate / 1000.0)) + self._frames_written

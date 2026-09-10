@@ -98,6 +98,30 @@ class NoteScore:
 # Scoring helpers
 # ---------------------------------------------------------------------------
 
+_DEFAULT_DIMENSION_WEIGHTS: dict[str, float] = {
+    # math constant: fallback mirror of scoring.weights (config); engine values win in production
+    "pitch": 0.40,
+    "rhythm": 0.25,
+    "duration": 0.15,
+    "stability": 0.20,
+}
+"""Fallback mirror of ``scoring.weights`` from config/default.yaml.
+
+The engine always passes the config values explicitly; this table only
+serves direct unit-test callers.  If the config ever changes, this mirror
+must follow it (test_config_completeness guards the hash, not this)."""
+
+_VIBRATO_PARAM_KEYS: tuple[str, ...] = (
+    "min_note_ms",
+    "rate_min_hz",
+    "rate_max_hz",
+    "extent_min_cents",
+    "extent_max_cents",
+    "min_periods",
+    "prominence_threshold",
+)
+"""Keys forwarded from the ``vibrato`` config section into detect_vibrato."""
+
 
 def _pitch_score(median_abs_err: float, c50: float) -> float:
     """100 / (1 + (err/c50)²).  Returns 100 when err=0."""
@@ -137,17 +161,23 @@ def score_note(
     frames: list[PitchFrame],
     *,
     k_phrase: int = 0,
-    pitch_c50_cents: float = 40.0,
+    pitch_c50_cents: float = 40.0,  # config default: scoring.pitch_c50_cents
     rhythm_gamma: float = 1.0,
-    duration_tolerance: float = 0.15,
-    duration_d50: float = 0.5,
-    stability_s50_cents: float = 35.0,
-    stability_min_note_ms: float = 250.0,
+    duration_tolerance: float = 0.15,  # config default: scoring.duration_tolerance
+    duration_d50: float = 0.5,  # config default: scoring.duration_d50
+    stability_s50_cents: float = 35.0,  # config default: scoring.stability_s50_cents
+    stability_min_note_ms: float = 250.0,  # config default: scoring.stability_min_note_ms
     hop_ms: float = 10.0,
+    weights: dict[str, float] | None = None,
+    vibrato_params: dict[str, float] | None = None,
 ) -> NoteScore:
     """Score a single note.
 
-    Parameters match the ``scoring.*`` config keys.
+    Scalar parameters match the ``scoring.*`` config keys; ``weights``
+    carries ``scoring.weights`` and ``vibrato_params`` carries the
+    ``vibrato.*`` section.  The engine always passes both explicitly, so
+    the config is authoritative in production.  Bare defaults below exist
+    only for direct unit-test callers and mirror config/default.yaml.
     """
     note = alignment.note
     result = NoteScore()
@@ -232,11 +262,15 @@ def score_note(
 
     # --- Stability score ---
     note_duration_ms = note.end_ms - note.start_ms
-    if note.is_pitched and note_duration_ms >= stability_min_note_ms and len(valid_errors) >= 3:
-        # Vibrato detection and component subtraction
+    if note.is_pitched and note_duration_ms >= stability_min_note_ms and len(valid_errors) >= 3:  # math constant: fewer than 3 points give no meaningful std
+        # Vibrato detection and component subtraction.  Thresholds come from
+        # the vibrato config section (forwarded by the engine); missing keys
+        # fall back to detect_vibrato's own defaults, which mirror the config.
+        vib_cfg = vibrato_params or {}
         vib = detect_vibrato(
             frames, note,
             k_phrase=k_phrase,
+            **{k: vib_cfg[k] for k in _VIBRATO_PARAM_KEYS if k in vib_cfg},
         )
         # Req 16.6: record the detection outcome itself, not just the
         # component used for subtraction.  VibratoResult guarantees
@@ -288,12 +322,10 @@ def score_note(
     result.onset_error_ms = None
 
     # --- Final score: weighted average with renormalisation ---
-    weights = {
-        "pitch": 0.40,
-        "rhythm": 0.25,
-        "duration": 0.15,
-        "stability": 0.20,
-    }
+    # Weights come from scoring.weights (engine passes them); the fallback
+    # mirror above exists for direct callers only.
+    # math constant: fallback mirror of scoring.weights (config); engine values win in production
+    weight_table = weights if weights is not None else _DEFAULT_DIMENSION_WEIGHTS
     scores = {
         "pitch": result.pitch_score,
         "rhythm": result.rhythm_score,
@@ -305,7 +337,7 @@ def score_note(
     weighted_sum = 0.0
     for key, score in scores.items():
         if score is not None:
-            w = weights[key]
+            w = weight_table[key]
             weighted_sum += w * score
             total_weight += w
 

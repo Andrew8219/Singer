@@ -24,14 +24,14 @@ from .base import PitchBackend, PitchFrame
 # Shared helpers
 # ==========================================================================
 
-def _frame_rms(y: np.ndarray, start: int, length: int, eps: float = 1e-12) -> float:
+def _frame_rms(y: np.ndarray, start: int, length: int, eps: float = 1e-12) -> float:  # math constant: eps guards log10(0)
     seg = y[start : start + length]
     if seg.size == 0:
-        return -120.0
+        return -120.0  # math constant: dBFS silence floor
     rms2 = float(np.mean(np.square(seg.astype(np.float64))))
     if rms2 <= eps:
-        return -120.0
-    return float(10.0 * np.log10(rms2 + eps))
+        return -120.0  # math constant: dBFS silence floor
+    return float(10.0 * np.log10(rms2 + eps))  # math constant: 10*log10 = power-to-dB
 
 @dataclass
 class BackendAvailability:
@@ -66,7 +66,7 @@ class LibrosaPyinBackend:
         v = config["voicing"]
         self._frame_length = int(p["aubio_buffer_size"])
         self._hop_size = int(p["aubio_hop_size"])
-        self._sample_rate = 16000
+        self._sample_rate = 16000  # math constant: pipeline-wide 16 kHz analysis rate
         self._fmin = float(v["f0_min_hz"])
         self._fmax = float(v["f0_max_hz"])
 
@@ -88,10 +88,18 @@ class LibrosaPyinBackend:
         return self._frame_length
 
     @property
+    def hop_ms(self) -> float:
+        # Требует PitchBackend (base.py): шаг кадров в мс.  Раньше свойства
+        # не было — тот же локальный расчёт, что в process_block.
+        # math constant: samples → ms
+        return 1000.0 * self._hop_size / self._sample_rate
+
+    @property
     def context_ms(self) -> float:
         # pyin смотрит на всю трассу сразу — честно указать frame_length,
         # как у YIN, плюс ВЕСЬ сигнал как контекст.  Для бенчмарка latency мы
         # всё равно измеряем end-to-end — это поле влияет только на отчёт.
+        # math constant: samples → ms
         return 1000.0 * self._frame_length / self._sample_rate
 
     def reset(self) -> None:
@@ -120,7 +128,7 @@ class LibrosaPyinBackend:
             fmin=self._fmin,
             fmax=self._fmax,
         )
-        hop_ms = 1000.0 * self._hop_size / self._sample_rate
+        hop_ms = 1000.0 * self._hop_size / self._sample_rate  # math constant: samples → ms
         frames: list[PitchFrame] = []
         for i in range(f0.size):
             start = i * self._hop_size
@@ -164,7 +172,7 @@ class _OnnxPitchBackendBase:
         self._frame_length = int(
             getattr(self, "_MODEL_FRAME_LENGTH", 0) or p["aubio_buffer_size"]
         )
-        self._sample_rate = 16000
+        self._sample_rate = 16000  # math constant: pipeline-wide 16 kHz analysis rate
         self._fmin = float(v["f0_min_hz"])
         self._fmax = float(v["f0_max_hz"])
 
@@ -189,8 +197,14 @@ class _OnnxPitchBackendBase:
         return self._frame_length
 
     @property
+    def hop_ms(self) -> float:
+        # math constant: samples → ms (шаг берёт модель, см. process_block)
+        return 1000.0 * self._hop_size / self._sample_rate
+
+    @property
     def context_ms(self) -> float:
         # ONNX-модели обычно работают frame-by-frame — frame_length контекста.
+        # math constant: 1000.0 переводит семплы в мс (samples → ms)
         return 1000.0 * self._frame_length / self._sample_rate
 
     def reset(self) -> None:
@@ -251,6 +265,7 @@ class _OnnxPitchBackendBase:
         if pos.size == 0:
             return
         med = float(np.median(pos))
+        # math constant: 10–5000 Hz = sanity-диапазон «похоже на частоту голоса», а не на логиты
         if not (10.0 <= med <= 5000.0):
             raise RuntimeError(
                 "выход ONNX-модели не похож на частоту в герцах "
@@ -278,11 +293,12 @@ class _OnnxPitchBackendBase:
         sess = self._ensure_session()
         shape = list(sess.get_inputs()[0].shape)
         rank = len(shape)
+        # math constant: 1/2/3 = ранги входа ONNX-модели (вектор, батч, батч+канал)
         if rank == 1:
             return y
         if rank == 2:
             return y[None, :]
-        if rank == 3:
+        if rank == 3:  # math constant: 3 = ранг входа с батч-осью (см. выше)
             # Какая ось канальная, решаем по статическим размерностям;
             # динамическую (строку) считаем осью времени.
             if isinstance(shape[2], int) and shape[2] == 1:
@@ -307,7 +323,7 @@ class _OnnxPitchBackendBase:
         self, audio_16k: np.ndarray, song_time_first_ms: float
     ) -> list[PitchFrame]:
         y = np.asarray(audio_16k, dtype=np.float32)
-        if y.size < 64:
+        if y.size < 64:  # math constant: 64 семпла = минимум для одного окна любой ONNX-модели здесь
             return []
         f0, conf = self._run_model(y)
         if f0.size == 0:
@@ -317,6 +333,7 @@ class _OnnxPitchBackendBase:
         # кусок аудио. Брать сюда pitch.aubio_hop_size нельзя — это параметр
         # другого бэкенда, и при несовпадении каждый кадр встанет не на своё
         # место во времени, а метрики окажутся правдоподобными и неверными.
+        # math constant: 1000.0 переводит семплы в мс (samples → ms), шаг берётся из самой модели
         hop_ms = 1000.0 * (y.size / f0.size) / self._sample_rate
         offset_ms = 1000.0 * self.center_offset_samples / self._sample_rate
         frames: list[PitchFrame] = []
@@ -364,6 +381,7 @@ class Swiftf0OnnxBackend(_OnnxPitchBackendBase):
     #   TARGET_SAMPLE_RATE = 16000, FRAME_LENGTH = 1024, HOP_LENGTH = 256,
     #   CENTER_OFFSET = (FRAME_LENGTH - 1) / 2 - STFT_PADDING = 127.5,
     #   outputs = (pitch_hz, confidence), диапазон 46.875 .. 2093.75 Гц.
+    # math constant: константы архитектуры swift-f0 из её исходников (см. комментарий выше)
     _CENTER_OFFSET_SAMPLES = 127.5
     _MODEL_FRAME_LENGTH = 1024  # → context_ms = 64.0, а не 128.0 от aubio
 
@@ -405,7 +423,7 @@ class RmvpeOnnxBackend(_OnnxPitchBackendBase):
         outs = sess.run(None, inp)
         # 0-й выход: распределение [M, n_classes] или [1, M, n_classes]
         logits = np.asarray(outs[0], dtype=np.float64)
-        if logits.ndim == 3:
+        if logits.ndim == 3:  # math constant: 3 = ранг выхода с батч-осью [1, M, n_classes]
             logits = logits[0]
         # softmax, weighted sum -> f0.
         if logits.ndim == 2:
@@ -417,11 +435,13 @@ class RmvpeOnnxBackend(_OnnxPitchBackendBase):
             # выдуманного fmax, из-за чего шаг зависел от числа классов и не
             # совпадал с реальным.
             n_classes = logits.shape[1]
+            # math constant: сетка классов RMVPE — шаг 20 центов от C1 (32.7 Гц = 1997.38 центов ниже A4)
             cents = 20.0 * np.arange(n_classes, dtype=np.float64) + 1997.3794084376191
             # Локальное среднее вокруг argmax (±4 бина), как в оригинальном
             # RMVPE.  Мат.ожидание по ВСЕМУ распределению смещает f0 к центру
             # диапазона и даёт систематически неверную частоту.
             best = np.argmax(p, axis=1)
+            # math constant: ±4/+5 бинов = локальное окно среднего вокруг argmax (оригинальный RMVPE)
             lo = np.clip(best - 4, 0, n_classes)
             hi = np.clip(best + 5, 0, n_classes)
             cents_hat = np.empty(p.shape[0], dtype=np.float64)
@@ -430,7 +450,7 @@ class RmvpeOnnxBackend(_OnnxPitchBackendBase):
                 c = cents[lo[i]:hi[i]]
                 wsum = float(w.sum())
                 cents_hat[i] = float((w @ c) / wsum) if wsum > 0 else 0.0
-            f0 = 10.0 * np.power(2.0, cents_hat / 1200.0)
+            f0 = 10.0 * np.power(2.0, cents_hat / 1200.0)  # math constant: сетка RMVPE задана в центах от 10 Гц
         else:
             # Уже выдали непрерывное f0 напрямую.
             f0 = logits.reshape(-1)
@@ -458,7 +478,7 @@ class AubioBackend:
         v = config["voicing"]
         self._frame_length = int(p["aubio_buffer_size"])
         self._hop_size = int(p["aubio_hop_size"])
-        self._sample_rate = 16000
+        self._sample_rate = 16000  # math constant: pipeline-wide 16 kHz analysis rate
         self._fmin = float(v["f0_min_hz"])
         self._fmax = float(v["f0_max_hz"])
 
@@ -476,8 +496,13 @@ class AubioBackend:
         return self._frame_length
 
     @property
+    def hop_ms(self) -> float:
+        # math constant: samples → ms (тот же расчёт, что в process_block ниже)
+        return 1000.0 * self._hop_size / self._sample_rate
+
+    @property
     def context_ms(self) -> float:
-        return 1000.0 * self._frame_length / self._sample_rate
+        return 1000.0 * self._frame_length / self._sample_rate  # math constant: samples → ms
 
     def reset(self) -> None:
         pass
@@ -501,9 +526,9 @@ class AubioBackend:
             "yinfft", self._frame_length, self._hop_size, self._sample_rate
         )
         pitch_o.set_unit("Hz")
-        pitch_o.set_tolerance(0.85)
+        pitch_o.set_tolerance(0.85)  # math constant: порог уверенности aubio yinfft (рекомендация upstream)
 
-        hop_ms = 1000.0 * self._hop_size / self._sample_rate
+        hop_ms = 1000.0 * self._hop_size / self._sample_rate  # math constant: samples → ms
         frames: list[PitchFrame] = []
         i = 0
         total_read = 0

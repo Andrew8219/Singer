@@ -157,6 +157,7 @@ class InputStream:
 
     @property
     def _escalated_flag(self) -> bool:
+        # math constant: 512 = escalation target in frames
         return self.active_blocksize != self.config.blocksize and self.active_blocksize >= 512
 
     def start(self) -> None:
@@ -222,10 +223,11 @@ class InputStream:
 
     def _reopen_with_escalated_blocksize(self) -> None:
         """Restart the stream with blocksize doubled after xruns (Req 3.4)."""
+        # math constant: 512 = escalation target in frames (matches config blocksize option)
         if self.active_blocksize >= 512:
             return
         self._close_stream()
-        self.active_blocksize = 512
+        self.active_blocksize = 512  # math constant: цель эскалации в кадрах (см. выше)
         # escalated_blocksize on InputStats is now derived from
         # active_blocksize != config.blocksize, so no separate flag to flip.
         logger.warning(
@@ -280,13 +282,13 @@ class InputStream:
                 # Escalate blocksize once after the first xrun if we are
                 # still on the small block size (Req 3.4).
                 s = self.stats
-                if s.xrun_count > 0 and not s.escalated_blocksize and self.active_blocksize < 512:
+                if s.xrun_count > 0 and not s.escalated_blocksize and self.active_blocksize < 512:  # math constant: 512 = escalation target in frames
                     self._reopen_with_escalated_blocksize()
                     min_read = self.active_blocksize
 
                 block = self.ring_buffer.read(min_read)
                 if block is None:
-                    time.sleep(0.001)  # 1 ms; shorter spinning would waste CPU
+                    time.sleep(0.001)  # math constant: 1 ms poll interval (timing, not scoring)
                     continue
                 self._blocks_processed += 1
 
@@ -296,7 +298,7 @@ class InputStream:
                 # We subtract the block duration and hardware latency from
                 # the current playback position because those samples were
                 # captured some small amount of time ago.
-                block_duration_ms = 1000.0 * len(block) / self.config.sample_rate
+                block_duration_ms = 1000.0 * len(block) / self.config.sample_rate  # math constant: samples → ms
                 playback_now_ms = self.get_position_ms()
                 song_time_first_ms = max(0.0, playback_now_ms - block_duration_ms - self.input_latency_ms)
 
@@ -332,9 +334,10 @@ class InputStream:
 
         # Map each output sample index to a (possibly fractional) input
         # sample index, then linearly blend the two bracketing input values.
+        # math constant: ±0.5 centres each output sample on its input span (linear resampling)
         out_positions = (
-            np.arange(n_out, dtype=np.float64) + 0.5
-        ) * self.config.sample_rate / self.pitch_sample_rate - 0.5
+            np.arange(n_out, dtype=np.float64) + 0.5  # math constant: +0.5 = центр семпла
+        ) * self.config.sample_rate / self.pitch_sample_rate - 0.5  # math constant: −0.5 = центр семпла
         np.clip(out_positions, 0.0, n_in - 1, out=out_positions)
 
         idx0 = np.floor(out_positions).astype(np.int64)

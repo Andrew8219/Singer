@@ -73,9 +73,10 @@ def test_confidence_roundtrip_error_bound():
 def _save_and_load(
     f0: np.ndarray, conf: np.ndarray, rms: np.ndarray,
     voiced: np.ndarray, ts: np.ndarray,
+    tmp_path: Path,
 ) -> dict:
     """Helper: save to temp file, load back."""
-    tmp = Path(f"/tmp/test_{id(f0)}.npz")
+    tmp = tmp_path / f"test_{id(f0)}.npz"
     save_trace(tmp, f0_hz=f0, confidence=conf, rms_db=rms,
                voiced=voiced, timestamps_ms=ts,
                backend="yin", hop_ms=HOP_MS, sample_rate=SAMPLE_RATE,
@@ -83,7 +84,7 @@ def _save_and_load(
     return load_trace(tmp)
 
 
-def test_roundtrip_f0_hz_in_cents():
+def test_roundtrip_f0_hz_in_cents(tmp_path):
     """f0_hz round-trip accuracy ≤ 2 cents for f0 ≤ 1200 Hz."""
     n = 50
     f0 = np.linspace(65, 1200, n)
@@ -92,7 +93,7 @@ def test_roundtrip_f0_hz_in_cents():
     voiced = np.full(n, True)
     ts = np.arange(n) * HOP_MS
 
-    loaded = _save_and_load(f0, conf, rms, voiced, ts)
+    loaded = _save_and_load(f0, conf, rms, voiced, ts, tmp_path)
     f0_loaded = loaded["f0_hz"]
 
     err_cents = 1200.0 * np.abs(np.log2(f0_loaded / f0))
@@ -102,7 +103,7 @@ def test_roundtrip_f0_hz_in_cents():
     )
 
 
-def test_f0_hz_dtype_is_float64():
+def test_f0_hz_dtype_is_float64(tmp_path):
     """load_trace must return f0_hz as float64 for downstream code.
 
     The spec says float16 is used for storage efficiency, but the
@@ -110,7 +111,7 @@ def test_f0_hz_dtype_is_float64():
     for calculations like error_cents.
     """
     n = 5
-    tmp = Path("/tmp/test_f0_dtype.npz")
+    tmp = tmp_path / "test_f0_dtype.npz"
     save_trace(tmp, f0_hz=np.arange(n, dtype=np.float64),
                confidence=np.full(n, 0.9), rms_db=np.full(n, -20.0),
                voiced=np.full(n, True), timestamps_ms=np.arange(n) * HOP_MS,
@@ -122,7 +123,7 @@ def test_f0_hz_dtype_is_float64():
     )
 
 
-def test_roundtrip_confidence():
+def test_roundtrip_confidence(tmp_path):
     """Confidence round-trip error ≤ 1/255."""
     n = 20
     conf = np.array([0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] * 3, dtype=np.float64)[:n]
@@ -130,7 +131,7 @@ def test_roundtrip_confidence():
 
     loaded = _save_and_load(
         np.full(n, 440.0), conf, np.full(n, -20.0),
-        np.full(n, True), ts,
+        np.full(n, True), ts, tmp_path,
     )
     restored = loaded["confidence"]
     err = np.abs(conf - restored)
@@ -138,7 +139,7 @@ def test_roundtrip_confidence():
     assert max_err <= 1.0 / 255.0 + 1e-12
 
 
-def test_roundtrip_voiced_bitwise_exact():
+def test_roundtrip_voiced_bitwise_exact(tmp_path):
     """Voiced array must be exactly preserved (bool)."""
     n = 100
     voiced = np.zeros(n, dtype=bool)
@@ -147,21 +148,21 @@ def test_roundtrip_voiced_bitwise_exact():
 
     loaded = _save_and_load(
         np.full(n, 440.0), np.full(n, 0.9), np.full(n, -20.0),
-        voiced, ts,
+        voiced, ts, tmp_path,
     )
     assert np.array_equal(loaded["voiced"], voiced), (
         "voiced must be bitwise identical after round-trip"
     )
 
 
-def test_roundtrip_timestamps_ms():
+def test_roundtrip_timestamps_ms(tmp_path):
     """timestamps_ms must be preserved (float32 has enough range)."""
     n = 1000
     ts = np.arange(n) * HOP_MS
 
     loaded = _save_and_load(
         np.full(n, 440.0), np.full(n, 0.9), np.full(n, -20.0),
-        np.full(n, True), ts,
+        np.full(n, True), ts, tmp_path,
     )
     err = np.max(np.abs(loaded["timestamps_ms"] - ts))
     assert err < 1e-3, f"max timestamp error {err:.6f} ms"
@@ -171,7 +172,7 @@ def test_roundtrip_timestamps_ms():
 # 3. Edge values
 # ---------------------------------------------------------------------------
 
-def test_edge_f0_zero():
+def test_edge_f0_zero(tmp_path):
     """f0_hz = 0 must survive round-trip."""
     n = 10
     f0 = np.zeros(n, dtype=np.float64)
@@ -181,12 +182,12 @@ def test_edge_f0_zero():
     voiced = np.array([False]*5 + [True]*5)
     ts = np.arange(n) * HOP_MS
 
-    loaded = _save_and_load(f0, conf, rms, voiced, ts)
+    loaded = _save_and_load(f0, conf, rms, voiced, ts, tmp_path)
     assert loaded["f0_hz"][0] == 0.0
     assert loaded["f0_hz"][5] == pytest.approx(440.0)
 
 
-def test_edge_confidence_zero_and_one():
+def test_edge_confidence_zero_and_one(tmp_path):
     """confidence = 0.0 and 1.0 must survive round-trip."""
     n = 4
     conf = np.array([0.0, 0.5, 1.0, 0.0])
@@ -194,14 +195,14 @@ def test_edge_confidence_zero_and_one():
 
     loaded = _save_and_load(
         np.full(n, 440.0), conf, np.full(n, -20.0),
-        np.full(n, True), ts,
+        np.full(n, True), ts, tmp_path,
     )
     assert loaded["confidence"][0] == pytest.approx(0.0)
     assert loaded["confidence"][1] >= 0.5
     assert loaded["confidence"][2] == pytest.approx(1.0)
 
 
-def test_edge_rms_db_inf():
+def test_edge_rms_db_inf(tmp_path):
     """rms_db = -inf must survive round-trip (not become NaN)."""
     n = 10
     rms = np.full(n, -float("inf"))
@@ -210,14 +211,14 @@ def test_edge_rms_db_inf():
 
     loaded = _save_and_load(
         np.full(n, 440.0), np.full(n, 0.9), rms,
-        np.full(n, True), ts,
+        np.full(n, True), ts, tmp_path,
     )
     assert np.isneginf(loaded["rms_db"][0])
     assert loaded["rms_db"][5] == pytest.approx(-20.0)
     assert not np.any(np.isnan(loaded["rms_db"]))
 
 
-def test_edge_empty_arrays():
+def test_edge_empty_arrays(tmp_path):
     """Empty arrays must survive round-trip."""
     f0 = np.array([], dtype=np.float64)
     conf = np.array([], dtype=np.uint8)
@@ -225,7 +226,7 @@ def test_edge_empty_arrays():
     voiced = np.array([], dtype=bool)
     ts = np.array([], dtype=np.float32)
 
-    loaded = _save_and_load(f0, conf, rms, voiced, ts)
+    loaded = _save_and_load(f0, conf, rms, voiced, ts, tmp_path)
     assert len(loaded["f0_hz"]) == 0
     assert len(loaded["confidence"]) == 0
     assert len(loaded["voiced"]) == 0
@@ -261,14 +262,14 @@ def test_trace_filename_unique_index():
 # 5. Metadata round-trip
 # ---------------------------------------------------------------------------
 
-def test_metadata_roundtrip():
+def test_metadata_roundtrip(tmp_path):
     """backend, hop_ms, sample_rate, chart_hash, config_hash survive."""
     n = 5
     ts = np.arange(n) * HOP_MS
 
     loaded = _save_and_load(
         np.full(n, 440.0), np.full(n, 0.9), np.full(n, -20.0),
-        np.full(n, True), ts,
+        np.full(n, True), ts, tmp_path,
     )
     assert loaded["backend"] == "yin"
     assert loaded["hop_ms"] == HOP_MS

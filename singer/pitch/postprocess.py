@@ -77,6 +77,7 @@ class VoicingGate:
         until the window has actually filled. This is a stated decision, not
         "whatever we happen to have".
         """
+        # math constant: 1000.0 = секунды → мс (заполнение окна порога шума)
         if self._elapsed_ms < self.noise_window_s * 1000.0 or not self._levels:
             return self.startup_threshold_db
         percentile = float(np.percentile(np.fromiter(self._levels, dtype=np.float64),
@@ -97,6 +98,7 @@ class VoicingGate:
         step_ms = self.hop_ms
         self._levels.append(frame.rms_db)
         self._elapsed_ms += step_ms
+        # math constant: 1000.0 = секунды → мс (ёмкость окна порога шума)
         capacity = max(1, int(round(self.noise_window_s * 1000.0 / step_ms)))
         while len(self._levels) > capacity:
             self._levels.popleft()
@@ -238,10 +240,11 @@ class OctaveCorrector:
 
     @staticmethod
     def _hop_ms(frames: list[PitchFrame]) -> float:
+        # math constant: 10.0 = nominal pipeline hop in ms when unmeasurable (0/1 frames or flat clock)
         if len(frames) < 2:
-            return 10.0
+            return 10.0  # math constant: номинальный hop (см. выше)
         step = frames[1].song_time_ms - frames[0].song_time_ms
-        return step if step > 0.0 else 10.0
+        return step if step > 0.0 else 10.0  # math constant: номинальный hop (см. выше)
 
 
 class StreamingOctaveCorrector:

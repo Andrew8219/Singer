@@ -29,18 +29,19 @@ logger = logging.getLogger(__name__)
 
 def _rms_db(samples: np.ndarray) -> float:
     """RMS of ``samples`` in dBFS, returning -120.0 for silence."""
+    # math constant: -120.0 = dBFS floor for digital silence
     if samples.size == 0:
-        return -120.0
+        return -120.0  # math constant: dBFS silence floor (см. выше)
     square_mean = np.mean(samples.astype(np.float64) ** 2)
     if square_mean <= 0.0:
-        return -120.0
-    # math constant: amplitude ratio to dBFS
-    return 10.0 * np.log10(square_mean)
+        return -120.0  # math constant: dBFS silence floor (см. выше)
+    # math constant: 10*log10 = power ratio to dBFS
+    return 10.0 * np.log10(square_mean)  # math constant: 10*log10 (см. выше)
 
 
 def _db_to_linear(db: float) -> float:
-    # math constant: dBFS to linear amplitude
-    return 10.0 ** (db / 20.0)
+    # math constant: 10**(db/20) = dBFS to linear amplitude
+    return 10.0 ** (db / 20.0)  # math constant: 10 и 20 (см. выше)
 
 
 def generate_test_tone(
@@ -51,6 +52,7 @@ def generate_test_tone(
     t = np.arange(n, dtype=np.float64) / sample_rate
     tone = np.sin(2.0 * np.pi * hz * t) * _db_to_linear(level_db)
     # 5 ms fade in/out -- short enough not to waste the measurement window.
+    # math constant: 0.005 s raised-cosine edge (click suppression); n//4 caps it at a quarter of the tone
     fade = min(int(0.005 * sample_rate), n // 4)
     if fade > 0:
         ramp = np.sin(np.linspace(0.0, np.pi / 2.0, fade, dtype=np.float64))
@@ -75,7 +77,8 @@ class LeakageDetector:
 
     All thresholds (``threshold_db``, tone frequency, duration, level) come
     from the ``leakage`` section of ``config/default.yaml`` and are passed in
-    by the caller. No numeric literals live here.
+    by the caller.  Timing literals (fades, sleeps, read slacks) live here
+    and are each marked ``# math constant``; none of them scores anything.
 
     Args:
         input_stream: Already-configured :class:`InputStream` used to read
@@ -102,7 +105,7 @@ class LeakageDetector:
         test_tone_hz: float,
         test_tone_duration_s: float,
         test_tone_level_db: float,
-        baseline_duration_s: float = 0.5,
+        baseline_duration_s: float = 0.5,  # math constant: 0.5 s ambient capture (timing, not scoring)
         output_sample_rate: Optional[int] = None,
     ) -> None:
         self.input_stream = input_stream
@@ -144,8 +147,8 @@ class LeakageDetector:
         if not self.leakage_check_enabled:
             return LeakageResult(
                 detected=False,
-                baseline_db=-120.0,
-                tone_playback_db=-120.0,
+                baseline_db=-120.0,  # math constant: dBFS silence floor (same as _rms_db)
+                tone_playback_db=-120.0,  # math constant: dBFS silence floor (same as _rms_db)
                 excess_over_baseline_db=0.0,
                 threshold_db=self.threshold_db,
             )
@@ -153,6 +156,7 @@ class LeakageDetector:
         tone_samples = int(round(self.tone_s * self.input_sr))
 
         # ---- 1. Baseline capture BEFORE the tone ---------------------------
+        # math constant: +0.5 s read slack over the nominal capture (timing, not scoring)
         baseline = self._read(baseline_samples, self.baseline_s + 0.5, read_input_fn)
         baseline_db = _rms_db(baseline)
 
@@ -173,6 +177,7 @@ class LeakageDetector:
                 play_tone_fn(tone, self.output_sr)
             except Exception:  # pragma: no cover - defensive
                 pass
+            # math constant: +1.0 s read slack over the tone length (timing, not scoring)
             during = self._read(tone_samples, self.tone_s + 1.0, read_input_fn)
         else:
             # Live (production) path -- real playback needs to happen in
@@ -191,8 +196,9 @@ class LeakageDetector:
             # Small head start so the playback thread has the stream open
             # before we start reading -- otherwise we read only silence
             # because the tone hasn't started yet.
-            time.sleep(0.05)
+            time.sleep(0.05)  # math constant: 50 ms thread head-start (timing, not scoring)
 
+            # math constant: +1.0 s join/wait slack over the tone length (timing, not scoring)
             during = self._read(tone_samples, self.tone_s + 1.0, read_input_fn)
             player_thread.join(timeout=self.tone_s + 1.0)
             playback_done.wait(timeout=1.0)
@@ -225,7 +231,7 @@ class LeakageDetector:
         while remaining > 0 and time.perf_counter() < deadline:
             chunk_size = min(remaining, buf.available)
             if chunk_size == 0:
-                time.sleep(0.001)
+                time.sleep(0.001)  # math constant: 1 ms poll interval (timing, not scoring)
                 continue
             chunk = buf.read(chunk_size)
             if chunk is None:

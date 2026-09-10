@@ -108,6 +108,7 @@ def _fit_trend_sinusoid(
     """
     tc = t - float(np.mean(t))
     omega = 2.0 * np.pi * freq_hz
+    # math constant: columns 3, 4 hold the sin/cos basis of the joint [1,t,t^2,sin,cos] model
     A = np.column_stack([
         np.ones_like(tc),
         tc,
@@ -116,6 +117,7 @@ def _fit_trend_sinusoid(
         np.cos(omega * t),
     ])
     coeffs, *_ = np.linalg.lstsq(A, raw, rcond=None)
+    # math constant: индексы 3, 4 = sin/cos-столбцы модели [1,t,t^2,sin,cos] (см. выше)
     sinusoid = A[:, 3] * coeffs[3] + A[:, 4] * coeffs[4]
     sse_full = float(np.sum((raw - A @ coeffs) ** 2))
     return sinusoid, sse_full, coeffs
@@ -125,13 +127,13 @@ def detect_vibrato(
     frames: list[PitchFrame],
     note: Note,
     *,
-    min_note_ms: float = 300.0,
-    rate_min_hz: float = 4.0,
-    rate_max_hz: float = 8.0,
-    extent_min_cents: float = 20.0,
-    extent_max_cents: float = 150.0,
-    min_periods: int = 2,
-    prominence_threshold: float = 0.6,
+    min_note_ms: float = 300.0,  # config default: vibrato.min_note_ms
+    rate_min_hz: float = 4.0,  # config default: vibrato.rate_min_hz
+    rate_max_hz: float = 8.0,  # config default: vibrato.rate_max_hz
+    extent_min_cents: float = 20.0,  # config default: vibrato.extent_min_cents
+    extent_max_cents: float = 150.0,  # config default: vibrato.extent_max_cents
+    min_periods: int = 2,  # config default: vibrato.min_periods
+    prominence_threshold: float = 0.6,  # config default: vibrato.prominence_threshold
     k_phrase: int = 0,
 ) -> VibratoResult:
     """Detect vibrato in a note's F0 trace.
@@ -172,21 +174,21 @@ def detect_vibrato(
             cents_list.append(_hz_to_cents(fr.f0_hz, expected_hz))
             time_list.append(fr.song_time_ms)
 
-    if len(cents_list) < 4:
+    if len(cents_list) < 4:  # math constant: fewer points than LSQ unknowns+1 cannot fit [1,t,t^2,sin,cos]
         return no_vibrato
 
     raw = np.asarray(cents_list, dtype=np.float64)
-    t = np.asarray(time_list, dtype=np.float64) / 1000.0  # convert ms → seconds
+    t = np.asarray(time_list, dtype=np.float64) / 1000.0  # math constant: ms → seconds
 
     # --- Trend-only baseline: denominator of the partial R² ---
     sse_trend = _fit_trend_only(raw, t)
-    if sse_trend < 1e-12:
+    if sse_trend < 1e-12:  # math constant: numerical-zero energy floor (double precision)
         # Flat input or pure trend: nothing left that vibrato could explain.
         return no_vibrato
 
     # --- Joint trend+sinusoid LSQ frequency scan, argmax partial R² ---
     # Coarse grid to find the neighbourhood of the dominant frequency.
-    coarse_step = 0.05
+    coarse_step = 0.05  # math constant: coarse scan resolution in Hz (refined below)
     coarse_r2 = -1.0
     coarse_freq = 0.0
 
@@ -216,7 +218,7 @@ def detect_vibrato(
     # that falls between two coarse bins is reported at the wrong rate.
     refine_lo = max(rate_min_hz, coarse_freq - coarse_step)
     refine_hi = min(rate_max_hz, coarse_freq + coarse_step)
-    refine_step = 0.005
+    refine_step = 0.005  # math constant: fine scan resolution in Hz
 
     n_refine = int(round((refine_hi - refine_lo) / refine_step)) + 1
     for i in range(n_refine):
@@ -232,14 +234,15 @@ def detect_vibrato(
             best_coeffs = coeffs
 
     # --- Extent: peak-to-trough of the sinusoidal part ---
+    # math constant: coeffs[3], coeffs[4] are the sin/cos amplitudes of the fitted 6 Hz-style component
     amplitude_cents = float(np.hypot(best_coeffs[3], best_coeffs[4]))
-    extent_cents = 2.0 * amplitude_cents
+    extent_cents = 2.0 * amplitude_cents  # math constant: peak-to-trough = 2x amplitude
 
     if extent_cents < extent_min_cents or extent_cents > extent_max_cents:
         return no_vibrato
 
     # --- Period count check ---
-    note_duration_s = duration_ms / 1000.0
+    note_duration_s = duration_ms / 1000.0  # math constant: ms → seconds
     n_periods = note_duration_s * best_freq
     if n_periods < min_periods:
         return no_vibrato

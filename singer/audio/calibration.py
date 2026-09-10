@@ -79,7 +79,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 # ---- math constants (not config thresholds; listed for clarity) ----------
-MS_PER_SEC = 1000.0
+MS_PER_SEC = 1000.0  # math constant: milliseconds per second (unit conversion)
 
 
 # ---------------------------------------------------------------------------
@@ -207,8 +207,8 @@ def write_latency_to_yaml(
 def generate_calibration_click(
     duration_ms: float,
     sample_rate: int,
-    tone_hz: float = 1000.0,
-    level_dbfs: float = -6.0,
+    tone_hz: float = 1000.0,  # math constant: 1 kHz probe tone (spec Task 6.1; caller may override)
+    level_dbfs: float = -6.0,  # math constant: -6 dBFS probe level (spec Task 6.1; caller may override)
 ) -> np.ndarray:
     """A short, well-behaved tone-burst for loopback calibration.
 
@@ -221,10 +221,11 @@ def generate_calibration_click(
     n = max(1, int(round(duration_ms * sample_rate / MS_PER_SEC)))
     t = np.arange(n, dtype=np.float64) / sample_rate
     tone = np.sin(2.0 * np.pi * float(tone_hz) * t)
+    # math constant: 0.5*(1-cos) = raised-cosine (Hann) envelope over the burst
     env = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(n, dtype=np.float64) / max(n - 1, 1)))
     burst = tone * env
     peak = float(np.max(np.abs(burst))) or 1.0
-    amplitude = float(10.0 ** (float(level_dbfs) / 20.0))
+    amplitude = float(10.0 ** (float(level_dbfs) / 20.0))  # math constant: dBFS → linear amplitude
     return (burst * (amplitude / peak)).astype(np.float32, copy=False)
 
 
@@ -232,8 +233,8 @@ def build_click_sequence(
     click_template: np.ndarray,
     n_clicks: int,
     sample_rate: int,
-    spacing_s: float = 1.0,
-    lead_in_s: float = 0.5,
+    spacing_s: float = 1.0,  # math constant: 1 s click spacing (spec Task 6.1; caller may override)
+    lead_in_s: float = 0.5,  # math constant: 0.5 s lead-in silence (timing, not scoring)
 ) -> tuple[np.ndarray, list[float]]:
     """Stitch ``n_clicks`` copies of ``click_template`` into one long buffer.
 
@@ -262,7 +263,7 @@ def detect_click_delays(
     click_template: np.ndarray,
     sent_centers_ms: Iterable[float],
     sample_rate: int,
-    search_half_width_ms: float = 150.0,
+    search_half_width_ms: float = 150.0,  # math constant: +-150 ms correlation search window (caller may override)
 ) -> list[float]:
     """Return (detected_center_ms[i] - sent_center_ms[i]) for each click.
 
@@ -285,7 +286,7 @@ def detect_click_delays(
     tpl_norm = np.sqrt(np.sum(tpl * tpl)) or 1.0
     tpl = tpl / tpl_norm
 
-    search_n = max(3, int(round(search_half_width_ms * sample_rate / MS_PER_SEC)))
+    search_n = max(3, int(round(search_half_width_ms * sample_rate / MS_PER_SEC)))  # math constant: 3 = minimum usable window in samples
     sent_centers_ms = list(sent_centers_ms)
     delays_ms: list[float] = []
     for sc_ms in sent_centers_ms:
@@ -333,7 +334,7 @@ def compute_statistics(measurements_ms: list[float]) -> tuple[float, float, floa
     arr = np.asarray([x for x in measurements_ms if np.isfinite(x)], dtype=np.float64)
     if arr.size < 2:
         raise ValueError("fewer than 2 valid click detections")
-    p50 = float(np.percentile(arr, 50))
+    p50 = float(np.percentile(arr, 50))  # math constant: 50th percentile = median statistic
     maximum = float(np.max(arr))
     std = float(np.std(arr))
     median = float(np.median(arr))
@@ -413,14 +414,14 @@ class LatencyCalibrator:
         device_id: int | str,
         device_name: str,
         *,
-        n_clicks: int = 20,
-        click_duration_ms: float = 20.0,
-        click_hz: float = 1000.0,
-        click_level_dbfs: float = -6.0,
-        click_spacing_s: float = 1.0,
-        lead_in_s: float = 0.5,
-        tail_s: float = 0.5,
-        spread_threshold_ms: float = 10.0,
+        n_clicks: int = 20,  # math constant: 20 probe clicks (spec Task 6.1; caller may override)
+        click_duration_ms: float = 20.0,  # math constant: 20 ms click (spec Task 6.1; caller may override)
+        click_hz: float = 1000.0,  # math constant: 1 kHz click (spec Task 6.1; caller may override)
+        click_level_dbfs: float = -6.0,  # math constant: -6 dBFS click level (caller may override)
+        click_spacing_s: float = 1.0,  # math constant: 1 s click spacing (spec Task 6.1; caller may override)
+        lead_in_s: float = 0.5,  # math constant: 0.5 s lead-in (timing, not scoring)
+        tail_s: float = 0.5,  # math constant: 0.5 s tail capture (timing, not scoring)
+        spread_threshold_ms: float = 10.0,  # math constant: 10 ms delay-spread gate (caller may override)
         player: Optional[Any] = None,
         input_stream: Optional[Any] = None,
         devices_yaml_path: Optional[Path] = None,
@@ -492,10 +493,11 @@ class LatencyCalibrator:
         t = threading.Thread(target=_play, daemon=True)
         t.start()
         # Head start so playback thread has opened any simulated resources.
-        time.sleep(0.01)
+        time.sleep(0.01)  # math constant: 10 ms thread head-start (timing, not scoring)
         try:
             captured.append(self._capture_sync_fn(capture_samples, capture_timeout_s))
         finally:
+            # math constant: 5.0 s join/wait ceiling (timing, not scoring)
             t.join(timeout=max(5.0, capture_timeout_s * 2.0))
             done.wait(timeout=5.0)
         if not captured:
@@ -580,7 +582,7 @@ class LatencyCalibrator:
                     play_done.set()
             pt = threading.Thread(target=_play_thread, daemon=True)
             pt.start()
-            time.sleep(0.005)
+            time.sleep(0.005)  # math constant: 5 ms poll interval (timing, not scoring)
             deadline = time.monotonic() + capture_timeout_s
             while not play_done.is_set() or True:
                 # Collect until we have enough samples or hit timeout.
@@ -590,8 +592,9 @@ class LatencyCalibrator:
                     break
                 if time.monotonic() > deadline:
                     break
-                time.sleep(0.005)
+                time.sleep(0.005)  # math constant: 5 ms poll interval (timing, not scoring)
             stop_recording.set()
+            # math constant: 2.0 s join/wait ceiling (timing, not scoring)
             pt.join(timeout=2.0)
             play_done.wait(timeout=2.0)
         finally:

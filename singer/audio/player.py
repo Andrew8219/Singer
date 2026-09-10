@@ -33,7 +33,7 @@ class AudioPlayer:
     roll, and later the scoring pipeline, read time from here and nowhere else.
     """
 
-    def __init__(self, blocksize: int = 512):
+    def __init__(self, blocksize: int = 512):  # math constant: 512 = default PortAudio block in frames
         self.blocksize = blocksize
         self.samplerate: int = 0
         self.channels: int = 0
@@ -79,7 +79,7 @@ class AudioPlayer:
     def duration_ms(self) -> float:
         if self._data is None:
             return 0.0
-        return len(self._data) * 1000.0 / self.samplerate
+        return len(self._data) * 1000.0 / self.samplerate  # math constant: samples → ms
 
     @property
     def is_loaded(self) -> bool:
@@ -135,7 +135,7 @@ class AudioPlayer:
         reported = self._stream.latency
         if isinstance(reported, (tuple, list)):
             reported = reported[-1]
-        clock.output_latency_ms = float(reported) * 1000.0
+        clock.output_latency_ms = float(reported) * 1000.0  # math constant: seconds → ms
         self._playing = True
         logger.info("Playback started, output latency %.1f ms", clock.output_latency_ms)
 

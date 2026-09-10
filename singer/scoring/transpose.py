@@ -43,7 +43,7 @@ from singer.chart.model import Note, Phrase
 from singer.pitch.base import PitchFrame
 
 
-OCTAVE_CANDIDATES: tuple[int, ...] = (-24, -12, 0, 12, 24)
+OCTAVE_CANDIDATES: tuple[int, ...] = (-24, -12, 0, 12, 24)  # math constant: whole-octave offsets in semitones (Req 12.1)
 
 
 @dataclass

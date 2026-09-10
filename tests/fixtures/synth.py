@@ -655,4 +655,266 @@ __all__ = [
     "measure_snr_db",
     "mix_noise",
     "apply_formants",
+    # --- Chart / end-to-end helpers (added for task 15.2) ---
+    "build_chart_with_notes",
+    "write_synthetic_wav",
+    "run_in_memory",
 ]
+
+
+# ==========================================================================
+# Chart synthesis (task 15.2)
+# ==========================================================================
+
+def build_chart_with_notes(
+    notes: list[dict[str, float]],
+    *,
+    bpm: float = 120.0,
+    gap_ms: float = 0.0,
+    title: str = "synthetic",
+    artist: str = "benchmark",
+    audio_file: str = "",
+) -> Chart:
+    """Собрать минимальный валидный Chart из плоского списка нот.
+
+    Каждая нота — ``dict(start_ms=..., duration_ms=..., midi=...)``.
+    Все ноты помещаются в **одну** фразу (phrase), так что этот helper удобен
+    для простых сцен.  Для multi-phrase сцен собирайте Chart руками — он
+    обычный dataclass.
+
+    Returns:
+        Готовый Chart с заполненными ``phrases``, ``hash``, ``beat_ms``.
+    """
+    from singer.chart.model import Chart, Note, NoteType, Phrase
+
+    beat_ms = 60000.0 / (float(bpm) * 4.0)
+
+    # Превращаем ms → beat (обратная формула к Chart.beat_to_ms).
+    def _ms_to_beat(ms: float) -> int:
+        return max(0, int(round((float(ms) - gap_ms) / beat_ms)))
+
+    note_objs: list[Note] = []
+    for i, raw in enumerate(notes):
+        start_ms = float(raw["start_ms"])
+        duration_ms = float(raw["duration_ms"])
+        midi = int(round(float(raw["midi"])))
+        end_ms = start_ms + duration_ms
+        start_beat = _ms_to_beat(start_ms)
+        end_beat = _ms_to_beat(end_ms)
+        length_beats = max(1, end_beat - start_beat)
+        pitch = max(0, midi - 60)
+        # Вес = длительность × type_weight(=1 для нормальной ноты)
+        weight = duration_ms
+
+        note_objs.append(Note(
+            type=NoteType.NORMAL,
+            start_beat=start_beat,
+            length_beats=length_beats,
+            pitch=pitch,
+            text=f"ла-{i}",
+            start_ms=start_ms,
+            end_ms=end_ms,
+            midi=midi,
+            is_scored=True,
+            is_pitched=True,
+            weight=float(weight),
+        ))
+
+    if note_objs:
+        phrase_start = min(n.start_ms for n in note_objs)
+        phrase_end = max(n.end_ms for n in note_objs)
+    else:
+        phrase_start = 0.0
+        phrase_end = 0.0
+    phrase = Phrase(notes=note_objs, start_ms=phrase_start, end_ms=phrase_end)
+
+    chart = Chart(
+        title=title,
+        artist=artist,
+        bpm=float(bpm),
+        gap_ms=float(gap_ms),
+        audio_file=audio_file,
+        phrases=[phrase],
+    )
+
+    # Вычисляем content-hash так же, как делает ConfigStore — yaml.dump().
+    # Здесь достаточно хеша нот, чтобы одинаковые списки давали одинаковые хеши.
+    from singer.config.store import ConfigStore
+
+    payload: dict[str, Any] = {
+        "bpm": float(bpm),
+        "gap_ms": float(gap_ms),
+        "notes": [
+            {k: n.get(k) for k in ("start_ms", "duration_ms", "midi")}
+            for n in notes
+        ],
+    }
+    object.__setattr__(chart, "hash", ConfigStore.hash_of(payload))
+    return chart
+
+
+def write_synthetic_wav(
+    notes: list[dict[str, float]],
+    output_path: Path | str,
+    *,
+    sample_rate: int = 16000,
+    amp: float = 0.5,
+    f_cents_offset: float = 0.0,
+    delay_ms: float = 0.0,
+    f_noise_sigma_cents: float = 0.0,
+    f_vibrato_depth_cents: float = 0.0,
+    f_vibrato_rate_hz: float = 5.0,
+    f_semitone_transpose: float = 0.0,
+    snr_db: float | None = None,
+    midi_to_hz_ref: float = 440.0,
+) -> None:
+    """Отрендерить список нот в WAV-файл с применением всех искажений.
+
+    Мгновенная частота строится через :func:`phase_accurate_sine`, поэтому
+    сдвиги, вибрато и транспонирование непрерывны по фазе на стыках нот.
+    Тишина между нотами = 0.0 (без шума, если ``snr_db`` не задано).
+
+    Args:
+        notes: ``dict(start_ms, duration_ms, midi)``.
+        output_path: куда писать WAV.
+        sample_rate: частота дискретизации.
+        amp: амплитуда чистого тона (0..1).
+        f_cents_offset: глобальный сдвиг высоты в центах **в дополнение** к транспонированию.
+        delay_ms: все ноты начинаются на ``delay_ms`` позже, чем указано в ``start_ms``.
+        f_noise_sigma_cents: σ гауссового шума по частоте (в центах), без задержки по времени.
+        f_vibrato_depth_cents: амплитуда вибрато в центах.
+        f_vibrato_rate_hz: частота вибрато в Гц.
+        f_semitone_transpose: глобальное транспонирование в полутонах.
+        snr_db: если задан — добавить белый шум до этого SNR (см. :func:`mix_noise`).
+        midi_to_hz_ref: эталон Ля 440 Гц.
+    """
+    import soundfile as sf
+
+    sr = int(sample_rate)
+    if not notes:
+        silence = np.zeros(0, dtype=np.float32)
+        sf.write(str(output_path), silence, sr)
+        return
+
+    # Определим общую длительность (с запасом на delay и последнюю ноту)
+    dly = float(delay_ms) / 1000.0
+    total_end_s = max(
+        (float(n["start_ms"]) / 1000.0 + dly + float(n["duration_ms"]) / 1000.0)
+        for n in notes
+    )
+    N = max(1, int(round(total_end_s * sr)))
+
+    # Per-sample frequency array
+    f_per_sample = np.zeros(N, dtype=np.float64)
+    voiced_per_sample = np.zeros(N, dtype=bool)
+    rng = np.random.default_rng(0)  # Детерминированный шум по высоте.
+
+    for n in notes:
+        start_ms = float(n["start_ms"])
+        duration_ms = float(n["duration_ms"])
+        midi = float(n["midi"]) + float(f_semitone_transpose)
+        base_hz = float(midi_to_hz_ref) * (2.0 ** ((midi - 69.0) / 12.0))
+        # cents offset (включая rap offset):
+        base_hz *= 2.0 ** (float(f_cents_offset) / 1200.0)
+
+        s0 = int(round((start_ms / 1000.0 + dly) * sr))
+        s1 = int(round(((start_ms + duration_ms) / 1000.0 + dly) * sr))
+        s0 = max(0, min(N, s0))
+        s1 = max(s0, min(N, s1))
+        if s1 - s0 <= 0:
+            continue
+
+        seg_len = s1 - s0
+        t = np.arange(seg_len, dtype=np.float64) / float(sr)
+
+        # Вибрато: синусоида в центах.
+        vib = (
+            float(f_vibrato_depth_cents)
+            * np.sin(2.0 * np.pi * float(f_vibrato_rate_hz) * t)
+        )
+        # Шум по высоте.
+        if float(f_noise_sigma_cents) > 0.0:
+            noise_c = rng.normal(0.0, float(f_noise_sigma_cents), size=seg_len)
+        else:
+            noise_c = 0.0
+        total_cents = vib + noise_c
+        seg_hz = base_hz * (2.0 ** (total_cents / 1200.0))
+
+        f_per_sample[s0:s1] = seg_hz
+        voiced_per_sample[s0:s1] = True
+
+    # Синтез по phase-accurate формуле.  Амплитуда = amp только на voiced сегментах.
+    amp_mask = np.where(voiced_per_sample, float(amp), 0.0).astype(np.float32)
+    signal, _phase = phase_accurate_sine(f_per_sample, sr, amp=amp_mask)
+
+    if snr_db is not None:
+        mixture, _actual_snr = mix_noise(signal, float(snr_db), seed=1)
+        sf.write(str(output_path), mixture.astype(np.float32), sr)
+    else:
+        sf.write(str(output_path), signal.astype(np.float32), sr)
+
+
+def run_in_memory(
+    wav_path: Path | str,
+    chart: Chart,
+    *,
+    backend: Any = None,
+    engine_config: dict[str, Any] | None = None,
+) -> PerformanceResult:
+    """Запустить ``PerformanceEngine.run_offline`` с временным ConfigStore.
+
+    Args:
+        wav_path: путь к WAV.
+        chart: :class:`Chart` с фразами/нотами.
+        backend: если ``None``, берётся ``YinBackend()``; иначе этот бэкенд
+            передаётся в engine **в обход** factory (удобно для MockPitchBackend).
+        engine_config: если передан — переопределяет ключи поверх ``default.yaml``
+            (удобно для переопределения tolerances).
+
+    **Замечание по Determinism (15.4):**
+    Хэлпер не передаёт seed.  Весь пайплайн обязан быть детерминированным
+    без ручного посева; если это не так — тест должен упасть, чтобы баг
+    чинили, а не маскировали ``np.random.seed``.
+    """
+    from singer.config.store import ConfigStore
+    from singer.engine import PerformanceEngine
+    from singer.pitch import YinBackend
+
+    cfg_store = ConfigStore()
+    if engine_config:
+        # Поверхностный merge для верхних ключей (window/alignment/scoring/transpose/...)
+        merged = {**cfg_store.default}
+        for k, v in dict(engine_config).items():
+            if isinstance(merged.get(k), dict) and isinstance(v, dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        cfg_store.default = merged
+        object.__setattr__(cfg_store, "hash", ConfigStore.hash_of(merged))
+    engine = PerformanceEngine(cfg_store)
+
+    if backend is None:
+        # Стандартный путь — engine сам создаёт бэкенд.
+        return engine.run_offline(chart, str(wav_path))
+
+    # Custom backend path: monkey-patch engine's ``_make_backend`` to return
+    # the user-provided backend.  This is how tests inject MockPitchBackend
+    # without duplicating engine internals.
+    original_make = engine.__dict__.pop("_patched_make", None)
+    # Нативный engine вызывает локальный _make_backend(cfg).  Переопределим
+    # через временный bind на экземпляре.
+    def _stub_make(cfg):
+        return backend
+    # Используем временное подмену в locals функции run_offline? Сложнее.
+    # Простейший надёжный способ: вручную запустить весь run_offline код,
+    # но заменив backend construction.  Реализация: запускаем engine.run_offline
+    # с патчнутым globals[′_make_backend′] → слишком хрупко.
+    # Вместо этого сделаем _make_backend как атрибут инстанса: переопределим
+    # через локальный import singer.engine._make_backend и используем мок.
+    import singer.engine as engine_mod
+    original = engine_mod._make_backend
+    try:
+        engine_mod._make_backend = lambda cfg: backend  # type: ignore[attr-defined]
+        return engine.run_offline(chart, str(wav_path))
+    finally:
+        engine_mod._make_backend = original  # type: ignore[attr-defined]

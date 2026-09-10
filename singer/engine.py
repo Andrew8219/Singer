@@ -1,0 +1,357 @@
+"""End-to-end performance pipeline (Task 15.1).
+
+Two entry points:
+
+* :meth:`PerformanceEngine.run_offline` — process a pre-recorded WAV through
+  the same scoring pipeline as live mode, without touching audio devices.
+  Required for determinism tests (Task 15.4) and the 10-run acceptance
+  criterion (Req 17.3).
+
+* :meth:`PerformanceEngine.start_live` — real-time mode backed by
+  :class:`singer.audio.input.InputStream`.  Feeds frames into the UI via
+  :meth:`singer.ui.main_window.MainWindow.on_live_frame`.
+
+Phase order is a module-level constant so a single failing test can catch a
+reversal.  The high-risk ordering is that :class:`PhraseOctaveNormalizer`
+runs **before** :class:`NoteAligner` and :func:`score_note`: a swapped order
+would not crash, it would merely hand aligner and scorer the wrong octave
+reference and produce low-but-plausible scores that take days to trace back.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+from singer.chart.model import Chart, Note, Phrase
+from singer.config.store import ConfigStore
+from singer.pitch import YinBackend
+from singer.pitch.base import PitchBackend, PitchFrame
+from singer.pitch.postprocess import OctaveCorrector, VoicingGate
+from singer.scoring.aggregate import PerformanceScore, aggregate
+from singer.scoring.align import NoteAligner, NoteAlignment
+from singer.scoring.note_score import NoteScore, score_note
+from singer.scoring.transpose import PhraseOctaveNormalizer, PhraseTransposeResult
+
+
+# ---------------------------------------------------------------------------
+# Phase order
+# ---------------------------------------------------------------------------
+
+ScoringPhase = Literal[
+    "voicing_gate",
+    "octave_corrector",
+    "phrase_transpose",
+    "note_align",
+    "note_score",
+    "aggregate",
+]
+
+SCORING_PHASE_ORDER: tuple[ScoringPhase, ...] = (
+    "voicing_gate",
+    "octave_corrector",
+    "phrase_transpose",
+    "note_align",
+    "note_score",
+    "aggregate",
+)
+"""Hard-coded scoring phase order.
+
+Phases whose relative order is critical (and whose reversal would silently
+produce wrong scores instead of crashing):
+
+1. ``phrase_transpose`` computes ``k_phrase`` per phrase.
+2. ``note_align`` receives that ``k_phrase`` as a mandatory positional arg.
+3. ``note_score`` receives that same ``k_phrase`` for pitch error.
+4. ``aggregate`` is last because it consumes note scores.
+
+``voicing_gate`` and ``octave_corrector`` are listed here for completeness
+of the scoring pipeline; their relative order among themselves is also fixed
+(gate first, then corrector applies only to voiced frames).
+
+NOTE: the ordering constraint used to be enforced here with a module-level
+assert.  That was removed on purpose: asserts are stripped by ``python -O``,
+duplicate the dedicated test in ``tests/test_engine.py``, and interfere with
+mutation testing.  The test file is the single source of truth.
+"""
+
+
+# ---------------------------------------------------------------------------
+# Result container
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PerformanceResult:
+    """Final result of one performance (offline or live).
+
+    Scoring lives in :attr:`score`; the rest is provenance so later analysis
+    can reproduce the run.
+    """
+
+    chart_hash: str
+    config_hash: str
+    backend_name: str
+    score: PerformanceScore = field(
+        default_factory=lambda: PerformanceScore(score=None),
+    )
+    trace_path: Path | None = None
+    db_id: int | None = None
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+def _load_wav_mono_at_rate(
+    wav_path: Path | str,
+    target_rate: int,
+) -> tuple[np.ndarray, int]:
+    """Load a WAV file as float32 mono at *target_rate*.
+
+    Raises ``ImportError`` when soundfile is not installed; raises on any
+    decode failure.  If the file already has *target_rate* no resampling is
+    performed, otherwise linear resampling is used (we score pitch, not
+    timbre, and linear interpolation is adequate for short test WAVs; a
+    production install would substitute a high-quality converter).
+    """
+    import soundfile as sf  # local import: engine must still importable with no audio
+
+    data, src_rate = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    if data.shape[1] > 1:
+        mono = data.mean(axis=1, dtype=np.float32)
+    else:
+        mono = data.ravel()
+    if int(src_rate) == int(target_rate):
+        return mono, int(src_rate)
+    ratio = float(target_rate) / float(src_rate)
+    new_len = int(round(mono.size * ratio))
+    if new_len <= 0:
+        return np.zeros(0, dtype=np.float32), int(target_rate)
+    xp = np.arange(mono.size, dtype=np.float64)
+    fp = mono.astype(np.float64)
+    x = np.arange(new_len, dtype=np.float64) / ratio
+    resampled = np.interp(x, xp, fp).astype(np.float32)
+    return resampled, int(target_rate)
+
+
+def _apply_octave_correction(
+    frames: list[PitchFrame],
+    corrected_hz: list[float],
+) -> list[PitchFrame]:
+    """Return a new list of frames with f0_hz replaced by *corrected_hz*.
+
+    PitchFrame is an attrs-like dataclass (see base.py) so we construct fresh
+    instances to keep the original raw estimates intact.  Voiced flag and
+    timestamps are copied verbatim — correction only touches f0.
+    """
+    assert len(frames) == len(corrected_hz)
+    out: list[PitchFrame] = []
+    for frame, new_f0 in zip(frames, corrected_hz):
+        out.append(PitchFrame(
+            song_time_ms=frame.song_time_ms,
+            f0_hz=float(new_f0),
+            confidence=frame.confidence,
+            rms_db=frame.rms_db,
+            voiced=frame.voiced,
+        ))
+    return out
+
+
+def _make_backend(config: dict) -> PitchBackend:
+    """Instantiate the pitch backend from config keys.
+
+    Currently only ``yin`` is wired up — it has no optional dependencies.
+    Other backends are gated behind explicit opt-in (see pitch/__init__.py).
+    """
+    backend_name = str(config.get("pitch", {}).get("backend", "yin"))
+    if backend_name == "yin":
+        return YinBackend(config)
+    raise ValueError(
+        f"Unsupported pitch backend {backend_name!r} for run_offline. "
+        "Only 'yin' is wired up in the engine so far; it requires no model "
+        "downloads and matches the project's default config."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Engine
+# ---------------------------------------------------------------------------
+
+class PerformanceEngine:
+    """Orchestrates the full scoring pipeline.
+
+    The engine owns no audio-device state across runs; create one per
+    performance or reuse with explicit reset as preferred.
+    """
+
+    def __init__(self, config: ConfigStore) -> None:
+        self._config_store = config
+        self._config_hash = config.hash
+        self._config: dict = config.default
+
+    # ------------------------------------------------------------------ API
+
+    def run_offline(
+        self,
+        chart: Chart,
+        wav_path: Path | str,
+    ) -> PerformanceResult:
+        """Score a pre-recorded WAV against *chart* (no audio hardware).
+
+        Phase order (``SCORING_PHASE_ORDER``):
+            load WAV → pitch → voicing_gate → octave_corrector →
+            **sort by song_time_ms** → phrase_transpose → note_align →
+            note_score → aggregate → PerformanceResult.
+
+        Determinism rules (Task 15.1 Obligatory):
+            No ``time.time()``, no ``random`` without seed, no dict/set
+            iteration order used as an outcome.  Phrase and note iteration
+            always follows ``chart.phrases`` and ``phrase.notes`` in order.
+        """
+        cfg = self._config
+        # -- 1. WAV → audio ------------------------------------------------
+        backend = _make_backend(cfg)
+        backend.reset()
+        audio, _sr = _load_wav_mono_at_rate(wav_path, backend.sample_rate)
+
+        # -- 2. Pitch -------------------------------------------------------
+        raw_frames: list[PitchFrame] = []
+        if audio.size > 0:
+            raw_frames = backend.process_block(audio, block_start_ms=0.0)
+
+        # -- 3. VoicingGate (phase #1) -------------------------------------
+        gate = VoicingGate(cfg, hop_ms=backend.hop_ms)
+        # VoicingGate.__call__ mutates each frame's .voiced in-place and
+        # returns the same list.  Run it over the raw frame list so we can
+        # hand it raw (uncorrected) voiced flags to OctaveCorrector.
+        gate(raw_frames)
+
+        # -- 4. OctaveCorrector (phase #2) ---------------------------------
+        corrector = OctaveCorrector(cfg)
+        corrected_f0 = corrector.correct(raw_frames)
+        # Build working frames: same voiced/timestamps/rms/confidence, fixed f0
+        working_frames = _apply_octave_correction(raw_frames, corrected_f0)
+
+        # -- DETERMINISM SORT: worker-thread delivery order is non-deterministic
+        #    in live mode.  Offline produces an in-order list from one block,
+        #    but we sort anyway so the same guarantee holds for both modes and
+        #    the downstream code never depends on arrival order.
+        working_frames.sort(key=lambda f: f.song_time_ms)
+
+        # -- 5. PhraseOctaveNormalizer (phase #3) --------------------------
+        tol_pre = float(cfg["window"]["tol_pre_ms"])
+        tol_post = float(cfg["window"]["tol_post_ms"])
+        normalizer = PhraseOctaveNormalizer(
+            hysteresis_semitones=float(cfg["transpose"]["hysteresis_semitones"]),
+            accept_max_semitones=float(cfg["transpose"]["accept_max_semitones"]),
+            tol_pre_ms=tol_pre,
+            tol_post_ms=tol_post,
+        )
+        normalizer.reset()
+
+        # -- 6. NoteAligner (phase #4) -------------------------------------
+        aligner = NoteAligner(
+            tol_pre_ms=tol_pre,
+            tol_post_ms=tol_post,
+            pitch_tolerance_cents=float(cfg["alignment"]["pitch_tolerance_cents"]),
+            missed_note_coverage=float(cfg["alignment"]["missed_note_coverage"]),
+            hop_ms=backend.hop_ms,
+        )
+
+        # -- 7. score_note (phase #5) + aggregation (phase #6) -------------
+        scoring_cfg = cfg["scoring"]
+        all_note_scores: list[list[NoteScore]] = []
+        all_notes: list[list[Note]] = []
+        note_idx = 0
+        transpose_results: list[PhraseTransposeResult] = []
+        alignments_flat: list[NoteAlignment] = []
+
+        for phrase in chart.phrases:
+            phrase_scores: list[NoteScore] = []
+            phrase_notes: list[Note] = []
+
+            # Frames for this phrase, with window margins so tolerance
+            # windows at phrase edges are not clipped.  (See transpose.py
+            # docstring for the same note.)
+            lo_ms = phrase.start_ms - tol_pre
+            hi_ms = phrase.end_ms + tol_post
+            phrase_frames = [
+                f for f in working_frames
+                if lo_ms <= f.song_time_ms <= hi_ms
+            ]
+
+            tr = normalizer.process_phrase(phrase, phrase_frames)
+            transpose_results.append(tr)
+            # NOTE: k_phrase falls back to 0 when a phrase has no valid pitched
+            # frames.  This is safe because: (1) PhraseOctaveNormalizer
+            # returned k_semitones=None only when n_valid_frames==0, meaning
+            # no (frame, pitched note) pair existed for that phrase — so all
+            # notes here are either unpitched rap (k is unused by definition) or
+            # the phrase contains only silence (coverage will be 0 and all notes
+            # flagged missed anyway; (2) the normalizer's internal hysteresis state
+            # (_last_k) is intentionally NOT exposed publicly, and adding a public
+            # accessor would widen API surface just to optimise the no-valid-frames
+            # edge case, which currently has no observable effect on scores.
+            k_phrase = int(tr.k_semitones) if tr.k_semitones is not None else 0
+
+            note_alignments = aligner.align_notes(
+                phrase.notes,
+                phrase_frames,
+                k_phrase,
+                first_index=note_idx,
+            )
+            alignments_flat.extend(note_alignments)
+
+            for alignment in note_alignments:
+                note = alignment.note
+                phrase_notes.append(note)
+                ns = score_note(
+                    alignment,
+                    alignment.frames,
+                    k_phrase=k_phrase,
+                    pitch_c50_cents=float(scoring_cfg["pitch_c50_cents"]),
+                    rhythm_gamma=float(scoring_cfg["rhythm_gamma"]),
+                    duration_tolerance=float(scoring_cfg["duration_tolerance"]),
+                    duration_d50=float(scoring_cfg["duration_d50"]),
+                    stability_s50_cents=float(scoring_cfg["stability_s50_cents"]),
+                    stability_min_note_ms=float(scoring_cfg["stability_min_note_ms"]),
+                    hop_ms=backend.hop_ms,
+                )
+                phrase_scores.append(ns)
+
+            note_idx += len(phrase.notes)
+
+            all_note_scores.append(phrase_scores)
+            all_notes.append(phrase_notes)
+
+        perf_score = aggregate(
+            all_note_scores,
+            all_notes,
+            golden_weight=float(scoring_cfg["golden_weight"]),
+        )
+
+        # -- 8. Assemble result (commit 15.1.3 will fill trace_path/db_id) --
+        chart_hash = str(chart.hash) if chart.hash is not None else ""
+        return PerformanceResult(
+            chart_hash=chart_hash,
+            config_hash=self._config_hash,
+            backend_name=backend.name,
+            score=perf_score,
+            # stored without DB/trace in commit 2
+            trace_path=None,
+            db_id=None,
+        )
+
+    def start_live(self, chart: Chart) -> None:
+        """Start live capture + scoring against *chart*.
+
+        Raises
+        ------
+        NotImplementedError
+            Staged in Commit 1; implemented in Commit 4 of 15.1.
+        """
+        raise NotImplementedError("Commit 15.1.4: live mode + UI hook")
+
+    # ------------------------------------------------------------- internal

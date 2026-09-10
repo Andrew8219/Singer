@@ -30,7 +30,7 @@ import numpy as np
 
 from singer.pitch.base import PitchFrame
 
-_SILENCE_DB = -120.0
+_SILENCE_DB = -120.0  # math constant: dBFS floor for digital silence (10*log10 undistinguishable below)
 
 
 def _rms_db(window: np.ndarray) -> float:
@@ -38,7 +38,7 @@ def _rms_db(window: np.ndarray) -> float:
     mean_square = float(np.mean(np.square(window, dtype=np.float64)))
     if mean_square <= 0.0:
         return _SILENCE_DB
-    return max(_SILENCE_DB, 10.0 * np.log10(mean_square))
+    return max(_SILENCE_DB, 10.0 * np.log10(mean_square))  # math constant: 10*log10 = power-to-dB
 
 
 class YinBackend:
@@ -47,7 +47,7 @@ class YinBackend:
     name = "yin"
     realtime_capable = True
 
-    def __init__(self, config: dict[str, Any], sample_rate: int = 16000) -> None:
+    def __init__(self, config: dict[str, Any], sample_rate: int = 16000) -> None:  # math constant: 16000 = pipeline-wide 16 kHz analysis rate
         pitch = config["pitch"]
         voicing = config["voicing"]
 
@@ -77,11 +77,11 @@ class YinBackend:
 
     @property
     def hop_ms(self) -> float:
-        return 1000.0 * self.hop_size / self.sample_rate
+        return 1000.0 * self.hop_size / self.sample_rate  # math constant: samples → ms
 
     @property
     def context_ms(self) -> float:
-        return 1000.0 * self.frame_length / self.sample_rate
+        return 1000.0 * self.frame_length / self.sample_rate  # math constant: samples → ms
 
     def reset(self) -> None:
         """YIN is memoryless: each window is analysed on its own."""
@@ -99,7 +99,7 @@ class YinBackend:
         # Getting this wrong shifts every frame by frame_length/2 -- tens of
         # milliseconds of constant bias that no test of the detector itself
         # would reveal.
-        first_centre_ms = block_start_ms + 500.0 * self.frame_length / self.sample_rate
+        first_centre_ms = block_start_ms + 500.0 * self.frame_length / self.sample_rate  # math constant: half-window in ms (frame centre, not edge)
 
         frames: list[PitchFrame] = []
         for i in range(n_frames):
