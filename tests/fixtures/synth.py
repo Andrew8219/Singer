@@ -860,16 +860,24 @@ def run_in_memory(
     *,
     backend: Any = None,
     engine_config: dict[str, Any] | None = None,
+    keep_audio: bool = False,
 ) -> PerformanceResult:
     """Запустить ``PerformanceEngine.run_offline`` с временным ConfigStore.
 
     Args:
         wav_path: путь к WAV.
         chart: :class:`Chart` с фразами/нотами.
-        backend: если ``None``, берётся ``YinBackend()``; иначе этот бэкенд
-            передаётся в engine **в обход** factory (удобно для MockPitchBackend).
+        backend: если ``None`` — стандартный путь engine (YinBackend из
+            конфига); иначе этот бэкенд передаётся в engine **в обход**
+            factory (удобно для MockPitchBackend).
         engine_config: если передан — переопределяет ключи поверх ``default.yaml``
             (удобно для переопределения tolerances).
+        keep_audio: писать ли WAV-копию рядом с трассой (по умолчанию нет —
+            быстрее и меньше мусора; ветку ``True`` покрывает тест коммита 3).
+
+    Хранилище изолируется автоматически: если ``engine_config`` не задаёт
+    ``storage`` явно, БД и трассы уходят в ``<wav-dir>/engine_storage``,
+    а не в ``~/.singer`` (правило задачи 13: тесты пишут только в tmp).
 
     **Замечание по Determinism (15.4):**
     Хэлпер не передаёт seed.  Весь пайплайн обязан быть детерминированным
@@ -878,13 +886,20 @@ def run_in_memory(
     """
     from singer.config.store import ConfigStore
     from singer.engine import PerformanceEngine
-    from singer.pitch import YinBackend
 
     cfg_store = ConfigStore()
-    if engine_config:
+    merged_config = dict(engine_config) if engine_config else {}
+    if "storage" not in merged_config:
+        store_dir = Path(wav_path).parent / "engine_storage"
+        merged_config["storage"] = {
+            "db_path": str(store_dir / "takes.db"),
+            "trace_dir": str(store_dir / "traces"),
+            "keep_audio": bool(keep_audio),
+        }
+    if merged_config:
         # Поверхностный merge для верхних ключей (window/alignment/scoring/transpose/...)
         merged = {**cfg_store.default}
-        for k, v in dict(engine_config).items():
+        for k, v in dict(merged_config).items():
             if isinstance(merged.get(k), dict) and isinstance(v, dict):
                 merged[k] = {**merged[k], **v}
             else:

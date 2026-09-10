@@ -19,9 +19,10 @@ reference and produce low-but-plausible scores that take days to trace back.
 """
 from __future__ import annotations
 
+import datetime as _dt
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -34,6 +35,8 @@ from singer.scoring.aggregate import PerformanceScore, aggregate
 from singer.scoring.align import NoteAligner, NoteAlignment
 from singer.scoring.note_score import NoteScore, score_note
 from singer.scoring.transpose import PhraseOctaveNormalizer, PhraseTransposeResult
+from singer.storage.db import PerformanceDB
+from singer.storage.traces import make_trace_filename, save_audio, save_trace
 
 
 # ---------------------------------------------------------------------------
@@ -197,20 +200,34 @@ class PerformanceEngine:
         self,
         chart: Chart,
         wav_path: Path | str,
+        *,
+        db_path: Path | str | None = None,
+        trace_dir: Path | str | None = None,
+        keep_audio: bool | None = None,
     ) -> PerformanceResult:
         """Score a pre-recorded WAV against *chart* (no audio hardware).
 
         Phase order (``SCORING_PHASE_ORDER``):
             load WAV → pitch → voicing_gate → octave_corrector →
             **sort by song_time_ms** → phrase_transpose → note_align →
-            note_score → aggregate → PerformanceResult.
+            note_score → aggregate → trace + DB → PerformanceResult.
+
+        The take is ALWAYS persisted: an NPZ trace of the scored frames,
+        an optional WAV copy, and one DB take row with all note rows in a
+        single transaction.  ``db_path`` / ``trace_dir`` / ``keep_audio``
+        override the ``storage.*`` config (tests point them at ``tmp_path``;
+        production uses ``storage.db_path`` / ``storage.trace_dir``).
 
         Determinism rules (Task 15.1 Obligatory):
             No ``time.time()``, no ``random`` without seed, no dict/set
             iteration order used as an outcome.  Phrase and note iteration
             always follows ``chart.phrases`` and ``phrase.notes`` in order.
+            (``started_at`` and the trace filename differ per run by design —
+            they are provenance, not scores.  Score determinism is covered
+            by tests comparing only the score payload.)
         """
         cfg = self._config
+        started_at = _dt.datetime.now(_dt.timezone.utc).isoformat()
         # -- 1. WAV → audio ------------------------------------------------
         backend = _make_backend(cfg)
         backend.reset()
@@ -267,6 +284,7 @@ class PerformanceEngine:
         note_idx = 0
         transpose_results: list[PhraseTransposeResult] = []
         alignments_flat: list[NoteAlignment] = []
+        note_rows: list[tuple[int, NoteAlignment, NoteScore]] = []
 
         for phrase in chart.phrases:
             phrase_scores: list[NoteScore] = []
@@ -324,6 +342,7 @@ class PerformanceEngine:
                     vibrato_params=dict(cfg.get("vibrato", {})) or None,
                 )
                 phrase_scores.append(ns)
+                note_rows.append((alignment.note_index, alignment, ns))
 
             note_idx += len(phrase.notes)
 
@@ -336,17 +355,115 @@ class PerformanceEngine:
             golden_weight=float(scoring_cfg["golden_weight"]),
         )
 
-        # -- 8. Assemble result (commit 15.1.3 will fill trace_path/db_id) --
+        # -- 8. Persist: trace + optional WAV + DB take (commit 15.1.3) ----
         chart_hash = str(chart.hash) if chart.hash is not None else ""
+        storage_cfg = cfg.get("storage", {})
+        resolved_db = Path(db_path) if db_path is not None else Path(
+            str(storage_cfg.get("db_path", "~/.singer/performances.db"))
+        ).expanduser()
+        resolved_traces = Path(trace_dir) if trace_dir is not None else Path(
+            str(storage_cfg.get("trace_dir", "~/.singer/traces/"))
+        ).expanduser()
+        resolved_keep_audio = keep_audio if keep_audio is not None else bool(
+            storage_cfg.get("keep_audio", True)
+        )
+        trace_path, audio_path, db_id = self._persist_take(
+            chart=chart,
+            chart_hash=chart_hash,
+            started_at=started_at,
+            backend_name=backend.name,
+            backend_hop_ms=backend.hop_ms,
+            backend_sample_rate=backend.sample_rate,
+            audio=audio,
+            frames=working_frames,
+            perf_score=perf_score,
+            note_rows=note_rows,
+            db_path=resolved_db,
+            trace_dir=resolved_traces,
+            keep_audio=resolved_keep_audio,
+        )
+
+        # -- 9. Assemble result --------------------------------------------
         return PerformanceResult(
             chart_hash=chart_hash,
             config_hash=self._config_hash,
             backend_name=backend.name,
             score=perf_score,
-            # stored without DB/trace in commit 2
-            trace_path=None,
-            db_id=None,
+            trace_path=trace_path,
+            db_id=db_id,
         )
+
+    # ------------------------------------------------------- persistence
+
+    def _persist_take(
+        self,
+        *,
+        chart: Chart,
+        chart_hash: str,
+        started_at: str,
+        backend_name: str,
+        backend_hop_ms: float,
+        backend_sample_rate: int,
+        audio: np.ndarray,
+        frames: list[PitchFrame],
+        perf_score: PerformanceScore,
+        note_rows: list[tuple[int, NoteAlignment, NoteScore]],
+        db_path: Path,
+        trace_dir: Path,
+        keep_audio: bool,
+    ) -> tuple[Path, Path | None, int]:
+        """Write the NPZ trace, the optional WAV, and the DB take row.
+
+        The trace stores the *scored* frames (post-gate, post-corrector —
+        exactly what the alignment and the scores were computed from), not
+        the raw backend output.  Returns ``(trace_path, audio_path|None,
+        take_id)``.  The DB insert is one transaction (take + all notes).
+        """
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        trace_path = trace_dir / make_trace_filename(
+            chart_hash or "nochart", started_at
+        )
+        save_trace(
+            trace_path,
+            f0_hz=np.array([f.f0_hz for f in frames], dtype=np.float64),
+            confidence=np.array([f.confidence for f in frames], dtype=np.float64),
+            rms_db=np.array([f.rms_db for f in frames], dtype=np.float64),
+            voiced=np.array([bool(f.voiced) for f in frames], dtype=bool),
+            timestamps_ms=np.array(
+                [f.song_time_ms for f in frames], dtype=np.float64
+            ),
+            backend=backend_name,
+            hop_ms=backend_hop_ms,
+            sample_rate=backend_sample_rate,
+            chart_hash=chart_hash,
+            config_hash=self._config_hash,
+        )
+        audio_path: Path | None = None
+        if keep_audio:
+            audio_path = trace_path.with_suffix(".wav")
+            save_audio(audio_path, np.asarray(audio, dtype=np.float32),
+                       backend_sample_rate)
+        engine_version = str(
+            self._config.get("engine", {}).get("version", "unknown")
+            if isinstance(self._config.get("engine"), dict) else "unknown"
+        )
+        with PerformanceDB(db_path) as db:
+            db_id = db.insert_take_simple(
+                chart_hash=chart_hash,
+                song_title=str(getattr(chart, "title", "") or ""),
+                artist=str(getattr(chart, "artist", "") or ""),
+                started_at=started_at,
+                backend=backend_name,
+                config_hash=self._config_hash,
+                engine_version=engine_version,
+                input_device="offline",
+                measured_latency_ms=None,
+                trace_path=str(trace_path),
+                audio_path=str(audio_path) if audio_path is not None else None,
+                performance=perf_score,
+                note_scores=note_rows,
+            )
+        return trace_path, audio_path, db_id
 
     def start_live(self, chart: Chart) -> None:
         """Start live capture + scoring against *chart*.

@@ -40,7 +40,12 @@ def _flatten(r: PerformanceResult) -> dict[str, Any]:
         val = getattr(r, f.name)
         if f.name in {"chart_hash", "engine_config", "backend_name",
                       "duration_ms", "n_16k_blocks", "n_pitch_frames",
-                      "n_xruns", "pitch_ms_per_block", "trace"}:
+                      "n_xruns", "pitch_ms_per_block", "trace",
+                      # Run-specific provenance, not scores: started_at changes
+                      # the trace filename and trace_path/db_id with it, by
+                      # design (commit 15.1.3).  Score determinism compares
+                      # the score payload only.
+                      "trace_path", "db_id"}:
             continue
         if f.name == "score" and val is not None:
             # score — тоже датакласс

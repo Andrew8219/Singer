@@ -620,7 +620,19 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
-- Session log 2026-09-10 (user-approved deviations, all verified by failing-then-passing tests):
+- Session log 2026-09-10, part 2 — 15.1 commit 3 (persistence):
+  run_offline always persists: NPZ trace of the SCORED frames (post-gate,
+  post-corrector), optional WAV sibling, one DB take row + note rows in a
+  single transaction (insert_take_simple).  Offline provenance:
+  input_device="offline", measured_latency_ms=None (no calibration offline —
+  None, never 0).  Storage paths overridable per call (db_path/trace_dir/
+  keep_audio); run_in_memory auto-isolates into <wav-dir>/engine_storage so
+  tests never touch ~/.singer (verified: no ~/.singer after full suite).
+  Tests: persist+read-back, keep_audio=False branch.  Mutation (skip insert)
+  kills the read-back test.  test_determinism excludes run-specific
+  trace_path/db_id (like chart_hash).  Commit 4 (live + UI) still open:
+  start_live raises NotImplementedError.
+- Session log 2026-09-10, part 1 (user-approved deviations, all verified by failing-then-passing tests):
   - 15.3 vibrato row rewritten to the spec line (6 Hz / 60 cents peak-to-trough =
     amplitude 30): vibrato_detected True, rate ±0.5 Hz, extent ±10 cents,
     stability ≥ 90, rhythm ≥ 90.  The old depth-80 test failed per geometry

@@ -293,14 +293,20 @@ def test_run_offline_one_note_produces_non_empty_result(tmp_path):
     wav = _one_phrased_wav(tmp_path, _NOTE_START_MS, _NOTE_END_MS, midi=_NOTE_MIDI)
 
     engine = PerformanceEngine(ConfigStore())
-    result = engine.run_offline(chart, wav)
+    result = engine.run_offline(
+        chart, wav,
+        db_path=tmp_path / "takes.db",
+        trace_dir=tmp_path / "traces",
+        keep_audio=False,
+    )
 
     assert isinstance(result, PerformanceResult)
     assert result.backend_name == "yin"
     assert result.chart_hash == "one-note-v1"
     assert result.config_hash  # truthy, non-empty string
-    assert result.trace_path is None  # Commit 3: still not wired
-    assert result.db_id is None
+    assert result.trace_path is not None  # Commit 3: persisted
+    assert Path(result.trace_path).exists()
+    assert result.db_id is not None  # Commit 3: persisted
 
     score = result.score
     assert score.score is not None, (
@@ -337,8 +343,13 @@ def test_run_offline_two_runs_identical(tmp_path):
     wav = _one_phrased_wav(tmp_path, _NOTE_START_MS, _NOTE_END_MS, midi=_NOTE_MIDI)
 
     cfg = ConfigStore()
-    r1 = PerformanceEngine(cfg).run_offline(chart, wav)
-    r2 = PerformanceEngine(cfg).run_offline(chart, wav)
+    storage = {
+        "db_path": tmp_path / "takes.db",
+        "trace_dir": tmp_path / "traces",
+        "keep_audio": False,
+    }
+    r1 = PerformanceEngine(cfg).run_offline(chart, wav, **storage)
+    r2 = PerformanceEngine(cfg).run_offline(chart, wav, **storage)
     assert r1.score.score == r2.score.score, (
         f"run_offline not deterministic: run1={r1.score.score}, run2={r2.score.score}"
     )
@@ -450,6 +461,81 @@ def test_note_index_unique_across_phrases_with_freestyle():
     )
     # Uniqueness: every assigned index is a distinct chart position.
     assert len(set(indices)) == len(indices), f"Duplicate note_index values: {indices!r}"
+
+
+# ---------------------------------------------------------------------------
+# Commit 3: run_offline persists the take (DB row + notes, NPZ trace, WAV)
+# ---------------------------------------------------------------------------
+
+def _run_one_note_offline(tmp_path: Path, *, keep_audio: bool) -> PerformanceResult:
+    chart = _one_note_chart(_NOTE_START_MS, _NOTE_END_MS, midi=_NOTE_MIDI)
+    wav = _one_phrased_wav(tmp_path, _NOTE_START_MS, _NOTE_END_MS, midi=_NOTE_MIDI)
+    engine = PerformanceEngine(ConfigStore())
+    return engine.run_offline(
+        chart, wav,
+        db_path=tmp_path / "takes.db",
+        trace_dir=tmp_path / "traces",
+        keep_audio=keep_audio,
+    )
+
+
+def test_run_offline_persists_db_and_trace(tmp_path):
+    """После run_offline в базе есть запись и ноты, трасса читается обратно.
+
+    Проверка чтением, а не существованием файла: строка takes находится по
+    chart_hash, её total_score/config_hash/backend совпадают с результатом,
+    ноты находятся по take_id поштучно, NPZ открывается через load_trace
+    с монотонными метками времени и тем же backend/config_hash.
+    """
+    from singer.storage.db import PerformanceDB
+    from singer.storage.traces import load_trace
+
+    result = _run_one_note_offline(tmp_path, keep_audio=True)
+    assert result.db_id is not None
+    assert result.trace_path is not None
+
+    with PerformanceDB(tmp_path / "takes.db") as db:
+        takes = db.get_by_chart_hash("one-note-v1")
+        assert len(takes) == 1, f"expected exactly 1 take, got {len(takes)}"
+        row = takes[0]
+        assert row["id"] == result.db_id
+        assert row["total_score"] == pytest.approx(result.score.score)
+        assert row["config_hash"] == result.config_hash
+        assert row["backend"] == "yin"
+        assert row["trace_path"] == str(result.trace_path)
+        assert row["audio_path"] is not None and Path(row["audio_path"]).exists()
+
+        notes = db.get_note_scores(result.db_id)
+        scored = [ns for ns in result.score.note_scores if ns.final_score is not None]
+        assert len(notes) == len(scored) >= 1, (
+            f"DB notes={len(notes)}, pipeline scored={len(scored)}"
+        )
+        assert notes[0]["final_score"] == pytest.approx(scored[0].final_score)
+        assert notes[0]["note_index"] == 0
+        assert notes[0]["missed"] == 0
+
+    trace = load_trace(result.trace_path)
+    assert trace["backend"] == "yin"
+    assert trace["config_hash"] == result.config_hash
+    assert trace["chart_hash"] == "one-note-v1"
+    assert len(trace["f0_hz"]) > 0
+    ts = trace["timestamps_ms"]
+    assert bool((ts[1:] > ts[:-1]).all()), "trace timestamps not increasing"
+
+
+def test_run_offline_no_audio_when_disabled(tmp_path):
+    """keep_audio=False: WAV не пишется, audio_path в результате и в БД — None."""
+    from singer.storage.db import PerformanceDB
+
+    result = _run_one_note_offline(tmp_path, keep_audio=False)
+    assert result.db_id is not None
+    # NB: входной one_note.wav лежит в tmp_path — проверяем только traces/.
+    assert list((tmp_path / "traces").glob("*.wav")) == [], "WAV written despite keep_audio=False"
+
+    with PerformanceDB(tmp_path / "takes.db") as db:
+        takes = db.get_by_chart_hash("one-note-v1")
+        assert len(takes) == 1
+        assert takes[0]["audio_path"] is None
 
 
 # ---------------------------------------------------------------------------
