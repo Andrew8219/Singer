@@ -451,3 +451,40 @@ def test_note_index_unique_across_phrases_with_freestyle():
     # Uniqueness: every assigned index is a distinct chart position.
     assert len(set(indices)) == len(indices), f"Duplicate note_index values: {indices!r}"
 
+
+# ---------------------------------------------------------------------------
+# Config honesty (17.3): scoring.weights must drive scores, not decorate config
+# ---------------------------------------------------------------------------
+
+def test_config_weights_move_total_score(tmp_path):
+    """Проброс scoring.weights: другой вес высоты = другой total.
+
+    Сторожит, что engine передаёт ``scoring.weights`` из конфига в score_note.
+    До проброса веса были зашиты в score_note, и смена конфига не двигала
+    оценки при том же config_hash-ложном спокойствии.  Если проброс снова
+    оторвут, этот тест упадёт: при +30 центах pitch просел, а rhythm цел,
+    поэтому pitch-heavy конфиг обязан дать заметно меньший total.
+    """
+    from tests.fixtures.singer import SyntheticSinger
+
+    singer = SyntheticSinger.with_notes(
+        [(500, 400, 60), (1000, 400, 64)]
+    ).perfect().offset_pitch(cents=30.0)
+    chart, wav = singer.render(tmp_path, stem="weights")
+
+    default_total = singer.run_offline(wav, chart).score.score
+    heavy_total = singer.run_offline(
+        wav, chart,
+        engine_config={"scoring": {"weights": {
+            "pitch": 0.9, "rhythm": 0.05, "duration": 0.025, "stability": 0.025,
+        }}},
+    ).score.score
+
+    assert default_total is not None and heavy_total is not None
+    # Замер 2026-09-10: 82.94 vs 66.75.  Полоса 10 пунктов — с запасом
+    # от платформенного шума, но ловит полный отрыв проброса (тогда разница 0).
+    assert default_total - heavy_total > 10.0, (
+        f"default weights total={default_total:.2f}, "
+        f"pitch-heavy total={heavy_total:.2f}: конфиг не влияет на оценки"
+    )
+

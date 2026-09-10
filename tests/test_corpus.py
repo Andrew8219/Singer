@@ -62,12 +62,12 @@ def test_corpus_validation():
             warning_type = "Other"
         warnings_by_type[warning_type].append(msg)
     
-    # Report
-    print(f"✅ Successfully parsed: {len(successful)}/{len(chart_files)} files")
-    print(f"❌ Failed to parse: {len(failed)}/{len(chart_files)} files\n")
-    
+    # Report (ASCII only: cp1251 Windows console cannot encode emoji).
+    print(f"OK parsed: {len(successful)}/{len(chart_files)} files")
+    print(f"FAIL to parse: {len(failed)}/{len(chart_files)} files\n")
+
     if warnings_by_type:
-        print("⚠️  Warnings by type:")
+        print("Warnings by type:")
         for warning_type, msgs in sorted(warnings_by_type.items()):
             print(f"  {warning_type}: {len(msgs)} occurrences")
             # Show first 3 examples
@@ -78,7 +78,7 @@ def test_corpus_validation():
         print()
     
     if failed:
-        print("❌ Failed files:")
+        print("Failed files:")
         for filename, reason in failed[:10]:  # Show first 10
             print(f"  {filename}: {reason}")
         if len(failed) > 10:
@@ -92,7 +92,7 @@ def test_corpus_validation():
     unhandled = [f for f, r in failed if "Unhandled exception" in r]
     assert len(unhandled) == 0, f"Unhandled exceptions in {len(unhandled)} files: {unhandled[:5]}"
     
-    print(f"✅ Corpus validation passed: {len(successful)} charts parsed successfully")
+    print(f"Corpus validation passed: {len(successful)} charts parsed successfully")
 
 
 class LogCapture(logging.Handler):

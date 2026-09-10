@@ -318,6 +318,10 @@ class PerformanceEngine:
                     stability_s50_cents=float(scoring_cfg["stability_s50_cents"]),
                     stability_min_note_ms=float(scoring_cfg["stability_min_note_ms"]),
                     hop_ms=backend.hop_ms,
+                    # 17.3: weights and vibrato thresholds live in the config;
+                    # the engine threads them so config_hash is truthful.
+                    weights=dict(scoring_cfg.get("weights", {})) or None,
+                    vibrato_params=dict(cfg.get("vibrato", {})) or None,
                 )
                 phrase_scores.append(ns)
 

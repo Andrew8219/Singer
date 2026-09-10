@@ -554,11 +554,31 @@ The implementation follows a strict order where each module is built with tests 
     - **Validates: Requirements 22.1-22.2**
     - _Requirements: 22.1-22.3_
   
-  - [ ]* 15.5 Write property-based integration tests
-    - **Property 4**: Timeline synchronization monotonicity
-    - **Property 5**: Backend-agnostic postprocessing
-    - **Property 11**: Deterministic scoring reproducibility
-    - Run all 15 correctness properties from design document
+  - [x]* 15.5 Write property-based integration tests (closed 2026-09-10)
+    - **Property 4**: Timeline synchronization monotonicity — covered end-to-end
+      in tests/test_properties.py on TWO backends with different hop
+      (yin 10 ms, librosa_pyin reconfigured to 16 ms).
+    - **Property 5**: Backend-agnostic postprocessing — same file: identical
+      VoicingGate + OctaveCorrector over both backends, structure/range
+      assertions.  Found a real gap: LibrosaPyinBackend lacked the protocol's
+      hop_ms (fixed; ONNX base + Aubio completed too).  Guarded by
+      test_all_registry_backends_satisfy_pitch_backend_protocol.
+    - **Property 11**: Deterministic scoring reproducibility — 3-run AND 10-run
+      (17.3 criterion) bitwise tests via struct.pack in tests/test_properties.py.
+      NaN explicitly forbidden.  10/10 identical (measured 2026-09-10).
+    - Other properties remain covered by their unit suites (1-3 chart, 6/12
+      postprocess, 7 align, 8 transpose, 9/15 aggregate+note_score, 10 traces,
+      13 vibrato, 14 config).
+    - Mutations: phase-swap kills transpose test (-98.1); delayed-shifts-markup
+      simulacrum gives rhythm 94.4 (test demands < baseline-10); sort-removal
+      SURVIVES offline by construction — engine sorts post-corrector frames
+      while gate/corrector are order-sensitive stateful filters, so reversed
+      delivery yields total 0.0 and end-to-end order-invariance is a FALSE
+      property (documented in test file; sort guards the future live fan-in,
+      test lands with 15.1-commit-4); sine-instead-of-harmonic is VACUOUS on
+      yin/pyin (both track ±2c) — 15.2 debt refined: harmonic-rich synthesis
+      is needed specifically for NEURAL backends (swiftf0: 55% RPA on sines
+      vs 99% on harmonic), otherwise benchmarks flatter DSP methods.
     - _Requirements: All relevant properties_
 
 - [ ] 16. Final checkpoint - Ensure all tests pass, ask the user if questions arise
@@ -600,6 +620,34 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-10 (user-approved deviations, all verified by failing-then-passing tests):
+  - 15.3 vibrato row rewritten to the spec line (6 Hz / 60 cents peak-to-trough =
+    amplitude 30): vibrato_detected True, rate ±0.5 Hz, extent ±10 cents,
+    stability ≥ 90, rhythm ≥ 90.  The old depth-80 test failed per geometry
+    ((2/pi)*arcsin(50/80) ≈ 0.43 in-tolerance), not per code bug.
+  - 15.3 aperiodic row split in two, both kept: ±45 Hz... (sic: ±45 cents,
+    2 Hz square) → vibrato False, stability < 50 (measured 40.6–43.8);
+    ±60 cents → vibrato False, rhythm < 50 (≈8–10), pitch < 90 (≈65–73),
+    stability > 40 (measured 53.8–61.9), final < 60 (≈48.7–52.7).
+    Rationale: ±60 steady states leave valid_frames (tolerance 50c), so
+    stability measures transitions only; punishment arrives via occupancy
+    and pitch.  Spec intent ("large aperiodic drift is punished") preserved,
+    punishing dimension honestly recorded.
+  - Config honesty (17.3 grep item): engine now threads scoring.weights and
+    the vibrato.* section into score_note/detect_vibrato (previously
+    hardcoded defaults shadowed the config while config_hash claimed
+    provenance).  Behavior-neutral on default.yaml (values identical);
+    proven by test_config_weights_move_total_score (82.94 vs 66.75).
+  - Corpus/benchmark console fixes (Windows cp1251): emoji prints in
+    test_corpus.py and U+00B7/U+2212 in benchmark recommendation replaced
+    with ASCII.  Test-only/display-only, no behavior change.
+  - Corpus acceptance fact (17.3): 462/465 charts parse, 0 unhandled
+    exceptions.  The 3 rejections are all handled ValidationError "Missing
+    required header: MP3 or AUDIO" — lyric .txt files without chart headers,
+    correctly rejected (exact names from tests/fixtures/charts):
+    "Если у вас нету тёти-С.Никитин_Новый текстовый документ.txt",
+    "Мот feat. Бьянка - Абсолютно Всё_текст.txt",
+    "Спасибо родная-М. Боярский_Михаил боярский Спасибо родная текст.txt".
 - Each task references specific requirements from requirements.md for traceability
 - Property-based tests use hypothesis library and validate design correctness properties
 - Checkpoint tasks (4, 9, 16) ensure user feedback at critical milestones

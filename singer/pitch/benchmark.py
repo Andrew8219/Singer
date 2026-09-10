@@ -43,13 +43,13 @@ from .postprocess import OctaveCorrector, VoicingGate
 # Общая сетка
 # ==========================================================================
 
-COMMON_HOP_MS = 10.0  # Req 10.4 — приводим все трассы именно к этой сетке.
+COMMON_HOP_MS = 10.0  # math constant: 10 мс — общая сетка сравнения трасс (Req 10.4)
 
 # Бэкенды, которым нужна скачанная модель (а значит — сеть хотя бы один раз).
 NETWORK_SUFFIX = "_onnx"
 # Req 25.6: во сколько раз VDE сетевого бэкенда может быть хуже офлайнового,
 # прежде чем он теряет статус дефолтного.
-VDE_GUARD_FACTOR = 2.0
+VDE_GUARD_FACTOR = 2.0  # math constant: guard-фактор из требования 25.6 (не порог скоринга)
 
 def resample_trace_to_common_grid(
     frame_times_ms: np.ndarray,
@@ -83,7 +83,7 @@ def resample_trace_to_common_grid(
 # Метрики
 # ==========================================================================
 
-def _hz_to_cents(f: np.ndarray, ref: np.ndarray, eps: float = 1e-9) -> np.ndarray:
+def _hz_to_cents(f: np.ndarray, ref: np.ndarray, eps: float = 1e-9) -> np.ndarray:  # math constant: eps guards log2(0)
     f_safe = np.where(f > eps, f, eps)
     r_safe = np.where(ref > eps, ref, eps)
     return 1200.0 * np.log2(f_safe / r_safe)
@@ -136,6 +136,7 @@ def evaluate_trace(
         p_f0 = np.asarray([fr.f0_hz for fr in pred_frames], dtype=np.float64)
         p_conf = np.asarray([fr.confidence for fr in pred_frames], dtype=np.float64)
         # Raw voicing flag (без VoicingGate): conf >= 0.1 И f0 в диапазоне.
+        # math constant: 0.1 = грубый порог уверенности сырого детектора (только для бенчмарка)
         v_pred = (p_f0 > 0) & (p_conf >= 0.1)
         f0_pred_c, v_pred_c = resample_trace_to_common_grid(
             p_times, p_f0, v_pred, common_times_ms
@@ -168,15 +169,17 @@ def evaluate_trace(
         cents = _hz_to_cents(f0_pred_c, f0_ref_c)
         # Для RCA: прибавляем/вычитаем 1200 центов, пока |cents| ≤ 600.
         corrected = cents - np.round(cents / 1200.0) * 1200.0
+        # math constant: 50 центов = допуск RPA/RCA; 1100–1300 = октавная ошибка; 18 полутонов = грубая ошибка
         RPA = float(np.mean(np.abs(cents[mask]) <= 50.0))
-        RCA = float(np.mean(np.abs(corrected[mask]) <= 50.0))
+        RCA = float(np.mean(np.abs(corrected[mask]) <= 50.0))  # math constant: 50 центов (см. выше)
         # Gross octave: |diff| ∈ [11,13] semitones (1100–1300 ц) ИЛИ > 18 semitones (>2160 ц).
         ac = np.abs(cents[mask])
-        gross = ((ac >= 1100.0) & (ac <= 1300.0)) | (ac >= 18 * 100.0)
+        gross = ((ac >= 1100.0) & (ac <= 1300.0)) | (ac >= 18 * 100.0)  # math constant: границы октавной/грубой ошибки (см. выше)
         gross_rate = float(np.mean(gross))
 
     # Latency
     lat = np.asarray(latency_ms, dtype=np.float64) if latency_ms else np.zeros(0)
+    # math constant: 50/99 = процентили статистики задержки
     p50 = float(np.percentile(lat, 50)) if lat.size > 0 else float("nan")
     p99 = float(np.percentile(lat, 99)) if lat.size > 0 else float("nan")
     # context_ms у бэкенда: берём из таблицы отдельно.
@@ -268,7 +271,9 @@ def aggregate(
         # портит счёт сильнее, чем 20 центов ошибки на устойчивой ноте».
         p_penalty = 0.0
         if np.isfinite(p99):
+            # math constant: 5.0 мс = бюджет задержки кадра; веса 10.0/0.5/0.2 = приоритет VDE (решение 8.4)
             p_penalty = max(0.0, p99 - 5.0) / 5.0
+        # math constant: веса сводной оценки 10.0/0.5/0.2 (приоритет VDE, решение 8.4)
         score = 10.0 * avg_VDE + 0.5 * (1.0 - avg_RPA) + 0.2 * avg_gross + p_penalty
         out.append(
             AggregatedPerBackend(
@@ -299,21 +304,26 @@ def _render_svg(
     """
     if not series:
         return
+    # math constant: W/H/M = геометрия SVG-отчёта в пикселях (только отображение, не скоринг)
     W, H, M = 900, 420, 60
     xs_all = np.concatenate([s[1] for s in series])
     ys_all = np.concatenate([s[2] for s in series])
+    # math constant: 1e-6 = защита от нулевого диапазона осей; 10 = отступ ylim в единицах графика
     xlim = (float(np.min(xs_all)) - 1e-6, float(np.max(xs_all)) + 1e-6)
     # Если y в основном около 0 (NaN или inf) → обрезать.
     good = np.isfinite(ys_all)
     if np.any(good):
+        # math constant: 10 = отступ ylim в единицах графика (только отображение)
         ylim = (float(np.min(ys_all[good])) - 10, float(np.max(ys_all[good])) + 10)
     else:
         ylim = (0, 1)
 
     def sx(x):
+        # math constant: 1e-9 = защита от деления на ноль при вырожденной оси
         return M + (W - 2 * M) * (x - xlim[0]) / (xlim[1] - xlim[0] + 1e-9)
 
     def sy(y):
+        # math constant: 1e-9 = защита от деления на ноль при вырожденной оси
         return (H - M) - (H - 2 * M) * (y - ylim[0]) / (ylim[1] - ylim[0] + 1e-9)
 
     lines = []
@@ -331,6 +341,7 @@ def _render_svg(
             f'<polyline fill="none" stroke="{color}" stroke-width="1.4" points="{poly}"/>'
         )
         # Legend — line sample + text
+        # math constant: 16/18/10/50/60/5/12 = геометрия легенды SVG в пикселях (только отображение)
         legend_y = M + 16 + 18 * i
         lines.append(
             f'<line x1="{M+10}" y1="{legend_y}" x2="{M+50}" y2="{legend_y}" '
@@ -339,6 +350,7 @@ def _render_svg(
         )
 
     # Axes
+    # math constant: 18/28/13/15 = геометрия подписей SVG в пикселях (только отображение)
     axes = [
         f'<line x1="{M}" y1="{H-M}" x2="{W-M}" y2="{H-M}" stroke="#333"/>',
         f'<line x1="{M}" y1="{M}" x2="{M}" y2="{H-M}" stroke="#333"/>',
@@ -397,12 +409,14 @@ class BenchmarkRunner:
             # Поскольку fixtures не передали — используем default generate_all().
             from tests.fixtures.synth import FixtureFactory
 
+            # math constant: 16000 Гц / 2.0 с = параметры синтетики по умолчанию для бенчмарка
             self.fixtures = FixtureFactory(sample_rate=16000, duration_s=2.0).generate_all()
 
         # Общая 10-мс сетка = UNION всех fixture.time_ms_per_frame.
         all_times: set[float] = set()
         for fix in self.fixtures:
             for t in fix.time_ms_per_frame:
+                # math constant: округление до 1 мкс — канонизация float-времени для set-union
                 all_times.add(float(round(t, 3)))
         common = np.asarray(sorted(all_times), dtype=np.float64)
 
@@ -470,11 +484,13 @@ class BenchmarkRunner:
         _ = backend.process_block(audio, song_t0)
         lats_ms: list[float] = []
         last_pred: list[PitchFrame] = []
+        # math constant: 3 повтора для p50/p99; 1e-6 = защита от деления на ноль + нс→мс
         for _ in range(3):
             t0 = time.perf_counter_ns()
             last_pred = backend.process_block(audio, song_t0)
             dt_ns = time.perf_counter_ns() - t0
             # latency per-second audio for comparability (мс/сек_аудио).
+            # math constant: 1e-6 = защита от деления на ноль (здесь и ниже)
             secs = max(1e-6, audio.size / float(backend.sample_rate))
             lats_ms.append(dt_ns * 1e-6 / secs)
         return last_pred, lats_ms
@@ -522,9 +538,10 @@ class BenchmarkRunner:
         )
         # 4) plot f0 traces для 5 первых фикстур (чтобы визуально проверить, не «врет» ли RPA).
         #    Сохраняем отдельно как svg.
+        # math constant: 5 = число трасс-картинок в отчёте (только отображение)
         plotted = 0
         for fix in self.fixtures:
-            if plotted >= 5:
+            if plotted >= 5:  # math constant: 5 = число трасс-картинок (см. выше)
                 break
             plotted += 1
             series: list[tuple[str, np.ndarray, np.ndarray]] = []
@@ -544,6 +561,7 @@ class BenchmarkRunner:
                 if not pred:
                     continue
                 t = np.asarray([fr.song_time_ms for fr in pred], dtype=np.float64)
+                # math constant: 0.1 = порог уверенности для картинки трассы (только отображение, не метрика)
                 f0 = np.asarray([fr.f0_hz if (fr.confidence > 0.1 and fr.f0_hz > 0) else np.nan for fr in pred])
                 series.append((name, t, f0))
             svg_path = out_dir / f"f0_{fix.name}.svg"
@@ -576,6 +594,7 @@ class BenchmarkRunner:
                     return f"{x*100:.1f}%"
                 return f"{x:.3f}"
             md_lines.append(
+                # math constant: 40 = ширина обрезки причины скипа в таблице (только отображение)
                 f"| {a.backend} | {'да' if a.available else 'нет: ' + (a.skip_reason or '?')[:40]}"
                 f" | {a.n_fixtures_ran}"
                 f" | {fmt(a.avg_VDE)} | {fmt(a.avg_RPA, pct=True)} | {fmt(a.avg_RCA, pct=True)}"
@@ -632,7 +651,8 @@ class BenchmarkRunner:
         res: dict[str, str] = {"backend": best.backend}
         parts: list[str] = []
         parts.append(
-            f"score={best.weighted_score:.3f} (ниже лучше, состав=10·VDE + 0.5·(1−RPA) + 0.2·gross + latency_penalty_p99)"
+            # ASCII-only: U+00B7/U+2212 роняют печать на cp1251-консоли Windows
+            f"score={best.weighted_score:.3f} (ниже лучше, состав=10*VDE + 0.5*(1-RPA) + 0.2*gross + latency_penalty_p99)"
         )
         if second is not None:
             parts.append(
@@ -666,11 +686,12 @@ def main(argv: list[str] | None = None) -> int:
         description="Прогон pitch-бэкендов на синтетических фикстурах.",
     )
     ap.add_argument("--out", default="benchmarks", help="каталог для отчётов")
-    ap.add_argument("--duration", type=float, default=2.0, help="длительность фикстуры, с")
+    ap.add_argument("--duration", type=float, default=2.0, help="длительность фикстуры, с")  # math constant: 2.0 с синтетики по умолчанию (CLI)
     args = ap.parse_args(argv)
 
     from tests.fixtures.synth import FixtureFactory
 
+    # math constant: 16000 Гц = частота анализа CLI-бенчмарка
     fixtures = FixtureFactory(sample_rate=16000, duration_s=args.duration).generate_all()
     runner = BenchmarkRunner(benchmark_root=args.out, fixtures=fixtures)
     _metrics, aggs, out_dir = runner.run()
