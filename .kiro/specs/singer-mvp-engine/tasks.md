@@ -620,6 +620,12 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-10, part 5 — karaoke lyric line (item 8):
+  geometry.phrase_at (containing phrase else next, bisect), lyric strip
+  44 → 68 px, phrase syllables 15 pt, active syllable white bold 20 pt,
+  neighbours dim; baseline at the strip top under the notes.  Tests:
+  phrase_at containing/next/empty + font constants.  Eyes: real phrase
+  screenshot through the window path.
 - Session log 2026-09-10, part 4 — live perf fix (freeze at ~24 s, O(N²)):
   on_live_frame re-smoothed the whole history per frame (100 Hz × N +
   2400 LiveFrame allocs + full-history repaint each time).  Fixed:

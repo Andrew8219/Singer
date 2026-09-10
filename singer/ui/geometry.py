@@ -43,6 +43,8 @@ class PianoRollGeometry:
         self.notes.sort(key=lambda n: n.start_ms)
         self._starts = [n.start_ms for n in self.notes]
         self._max_end = max((n.end_ms for n in self.notes), default=0.0)
+        self.phrases = sorted(chart.phrases, key=lambda p: p.start_ms)
+        self._phrase_starts = [p.start_ms for p in self.phrases]
         self.midi_lo, self.midi_hi = self._pitch_range()
 
     # ---- pitch axis ----------------------------------------------------
@@ -113,6 +115,25 @@ class PianoRollGeometry:
             if n.start_ms < now_ms - self._longest_note_ms():
                 break
             i -= 1
+        return None
+
+    def phrase_at(self, now_ms: float):
+        """The phrase containing ``now_ms``, else the next upcoming one.
+
+        Karaoke lyric line shows the whole current phrase (not just the
+        syllables under the cursor), so the singer reads ahead.  Bisect
+        on phrase starts — O(log P).
+        """
+        if not self.phrases:
+            return None
+        i = bisect_right(self._phrase_starts, now_ms) - 1
+        if i >= 0:
+            p = self.phrases[i]
+            if p.start_ms <= now_ms <= p.end_ms:
+                return p
+        nxt = i + 1
+        if 0 <= nxt < len(self.phrases):
+            return self.phrases[nxt]
         return None
 
     @property

@@ -91,3 +91,40 @@ def test_phrase_text_concatenates_without_extra_spaces():
     notes = [make_note(0, 4, 0, "На"), make_note(4, 4, 2, "до"), make_note(8, 4, 4, " мною")]
     phrase = Phrase(notes=notes, start_ms=0.0, end_ms=1500.0)
     assert phrase.text == "Надо мною"
+
+
+def _two_phrase_chart():
+    p1_notes = [make_note(0, 4, 0, "ла"), make_note(4, 4, 2, "лей")]
+    p2_notes = [make_note(16, 4, 4, "лу"), make_note(20, 4, 5, "ли")]
+    p1 = Phrase(notes=p1_notes, start_ms=0.0, end_ms=1000.0)
+    p2 = Phrase(notes=p2_notes, start_ms=2000.0, end_ms=3000.0)
+    return Chart(title="T", artist="A", bpm=120.0, gap_ms=0.0,
+                 audio_file="t.mp3", phrases=[p1, p2])
+
+
+def test_phrase_at_returns_containing_phrase():
+    """Inside a phrase span → that phrase (lyric line reads it whole)."""
+    geo = PianoRollGeometry(_two_phrase_chart())
+    assert [n.text for n in geo.phrase_at(100.0).notes] == ["ла", "лей"]
+    assert [n.text for n in geo.phrase_at(2500.0).notes] == ["лу", "ли"]
+
+
+def test_phrase_at_returns_next_phrase_in_gap():
+    """Between phrases → the upcoming one, so the eye reads ahead."""
+    geo = PianoRollGeometry(_two_phrase_chart())
+    assert [n.text for n in geo.phrase_at(1500.0).notes] == ["лу", "ли"]
+
+
+def test_phrase_at_none_when_no_phrases():
+    """Empty chart → None (lyric painter draws nothing)."""
+    chart = Chart(title="T", artist="A", bpm=120.0, gap_ms=0.0,
+                  audio_file="t.mp3", phrases=[])
+    assert PianoRollGeometry(chart).phrase_at(1000.0) is None
+
+
+def test_lyric_font_constants_grew():
+    """Item 8: phrase syllables 15 pt, active syllable 20 pt bold."""
+    from singer.ui.pianoroll import LYRIC_ACTIVE_FONT_PT, LYRIC_FONT_PT, LYRIC_STRIP_PX
+    assert LYRIC_FONT_PT >= 14
+    assert LYRIC_ACTIVE_FONT_PT > LYRIC_FONT_PT
+    assert LYRIC_STRIP_PX >= 60

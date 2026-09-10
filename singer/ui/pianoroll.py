@@ -30,6 +30,7 @@ GRID_OCTAVE = QColor(58, 64, 78)
 CURSOR = QColor(240, 84, 84)
 TEXT = QColor(206, 212, 224)
 TEXT_ACTIVE = QColor(255, 255, 255)
+TEXT_DIM = QColor(130, 136, 152)
 
 NOTE_COLOURS = {
     NoteType.NORMAL: QColor(88, 150, 240),
@@ -39,7 +40,10 @@ NOTE_COLOURS = {
     NoteType.FREESTYLE: QColor(70, 76, 92),
 }
 
-LYRIC_STRIP_PX = 44
+LYRIC_STRIP_PX = 68
+
+LYRIC_FONT_PT = 15
+LYRIC_ACTIVE_FONT_PT = 20
 
 # Live F0 line colours by pitch error (cents)
 COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
@@ -234,6 +238,11 @@ class PianoRoll(QWidget):
         self._now_ms = 0.0
         self._font = QFont()
         self._font.setPointSize(11)
+        self._font_lyric = QFont()
+        self._font_lyric.setPointSize(LYRIC_FONT_PT)
+        self._font_lyric_active = QFont()
+        self._font_lyric_active.setPointSize(LYRIC_ACTIVE_FONT_PT)
+        self._font_lyric_active.setBold(True)
         # Display-only history: bounded ring (full trace lives in LiveSession).
         self._live = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=hop_ms)
         self._k_phrase = 0
@@ -439,18 +448,34 @@ class PianoRoll(QWidget):
         painter.drawLine(x, 0, x, height)
 
     def _draw_lyrics(self, painter, geo, width, roll_height) -> None:
-        """Current line of lyrics, with the sung syllable highlighted."""
-        painter.setFont(self._font)
+        """Current phrase big next to the notes, sung syllable highlighted.
+
+        Karaoke style: the whole current phrase (``phrase_at``) is drawn
+        bright so the eye reads ahead; the active syllable is white, bold
+        and larger; neighbouring phrases stay dim.  Baseline sits at the
+        top of the strip, right under the notes — not at the screen edge.
+        """
         active = geo.active_note(self._now_ms)
         visible = geo.visible_notes(self._now_ms)
         if not visible:
             return
-        y = roll_height + LYRIC_STRIP_PX * 0.66
+        phrase = geo.phrase_at(self._now_ms)
+        phrase_ids = {id(n) for n in phrase.notes} if phrase is not None else set()
+        baseline_y = roll_height + LYRIC_STRIP_PX * 0.55
         for note in visible:
             if not note.text:
                 continue
+            if note is active:
+                painter.setFont(self._font_lyric_active)
+                painter.setPen(TEXT_ACTIVE)
+            elif id(note) in phrase_ids:
+                painter.setFont(self._font_lyric)
+                painter.setPen(TEXT)
+            else:
+                painter.setFont(self._font)
+                painter.setPen(TEXT_DIM)
             x = geo.time_to_x(note.start_ms, self._now_ms, width)
-            painter.setPen(TEXT_ACTIVE if note is active else TEXT)
-            painter.drawText(QRectF(x, y - 16, 240, 22),
-                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                             note.text)
+            text_w = painter.fontMetrics().horizontalAdvance(note.text)
+            if x > width or x + text_w < 0:
+                continue
+            painter.drawText(int(x), int(baseline_y), note.text)
