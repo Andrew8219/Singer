@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left, bisect_right
+from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -50,6 +51,67 @@ LYRIC_ACTIVE_FONT_PT = 22
 COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
 COLOR_YELLOW = QColor(200, 200, 50)   # 20–50 cents
 COLOR_RED = QColor(220, 60, 60)       # ≥ 50 cents
+COLOR_BALL_IDLE = QColor(150, 156, 170)  # no active note: neutral grey
+
+# Voice ball (18.1): trail length in frames (~400 ms at the 10 ms hop),
+# silence fade-out time.  The trail is a bounded deque, never the whole
+# trace — the 24-second freeze must not come back through the ball.
+BALL_TAIL_FRAMES = 40
+BALL_FADE_MS = 200.0
+BALL_RADIUS_PX = 8
+BALL_HALO_RADIUS_PX = 15
+
+
+class BallState:
+    """Display-only voice-ball state (Qt-free, O(1) per frame).
+
+    The ball follows the *smoothed* sung pitch; the scorer never sees it.
+    Pitch is stored as MIDI without octave correction — ``k_phrase`` is
+    applied at draw time by the widget, which owns the current value
+    (same correction as the line colouring, so the ball and the line can
+    never disagree about the octave).
+    """
+
+    def __init__(
+        self,
+        tail_frames: int = BALL_TAIL_FRAMES,
+        fade_ms: float = BALL_FADE_MS,
+    ) -> None:
+        self._tail: deque[tuple[float, float]] = deque(maxlen=tail_frames)
+        self._fade_ms = float(fade_ms)
+        self.midi: float | None = None
+        self.last_voiced_ms: float | None = None
+
+    def reset(self) -> None:
+        """Fresh take: no position, no trail."""
+        self._tail.clear()
+        self.midi = None
+        self.last_voiced_ms = None
+
+    @property
+    def tail(self) -> deque[tuple[float, float]]:
+        """Bounded (time, sung midi) trail, oldest first."""
+        return self._tail
+
+    def update(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
+        """One display frame.  Silence freezes the ball (no coordinate)."""
+        if voiced and f0_hz > 0:
+            midi = 69.0 + 12.0 * math.log2(f0_hz / 440.0)
+            self.midi = midi
+            self.last_voiced_ms = float(song_time_ms)
+            self._tail.append((float(song_time_ms), midi))
+
+    def opacity(self, now_ms: float) -> float:
+        """1.0 while singing, fading to 0.0 over the fade time."""
+        if self.last_voiced_ms is None:
+            return 0.0
+        return min(1.0, max(0.0, 1.0 - (now_ms - self.last_voiced_ms) / self._fade_ms))
+
+    def display_midi(self, k_phrase: int) -> float | None:
+        """Sung midi corrected into the chart octave for drawing."""
+        if self.midi is None:
+            return None
+        return self.midi - k_phrase
 
 
 @dataclass(frozen=True)
@@ -242,6 +304,7 @@ class PianoRoll(QWidget):
         self._line_fonts: dict[tuple[int, bool], QFont] = {}
         # Display-only history: bounded ring (full trace lives in LiveSession).
         self._live = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=hop_ms)
+        self._ball = BallState()
         self._k_phrase = 0
         self._active_expected_hz: float | None = None
         # Frame spacing of the pitch backend driving the overlay
@@ -267,6 +330,9 @@ class PianoRoll(QWidget):
         from the data path, which runs up to ~100 Hz from a worker thread.
         """
         self._live.append(float(song_time_ms), float(f0_hz), bool(voiced))
+        # The ball reads the same smoothed stream (never raw audio, never
+        # scoring data); one deque append, still O(1).
+        self._ball.update(float(song_time_ms), float(f0_hz), bool(voiced))
 
     def set_live_k(self, k_phrase: int) -> None:
         """Update the octave reference for line colouring (no repaint)."""
@@ -284,8 +350,10 @@ class PianoRoll(QWidget):
         passed to the scorer.
         """
         self._live.clear()
+        self._ball.reset()
         for lf in frames:
             self._live.append(lf.song_time_ms, lf.f0_hz, lf.voiced)
+            self._ball.update(lf.song_time_ms, lf.f0_hz, lf.voiced)
         self._k_phrase = k_phrase
 
     @property
@@ -367,6 +435,7 @@ class PianoRoll(QWidget):
         self._draw_notes(painter, geo, width, roll_height)
         self._draw_live_f0(painter, geo, width, roll_height)
         self._draw_cursor(painter, width, roll_height)
+        self._draw_ball(painter, geo, width, roll_height)
         self._draw_lyrics(painter, geo, width, roll_height)
         painter.end()
 
@@ -443,6 +512,61 @@ class PianoRoll(QWidget):
         x = int(self._geometry.cursor_x(width))
         painter.setPen(QPen(CURSOR, 2))
         painter.drawLine(x, 0, x, height)
+
+    def _draw_ball(self, painter, geo, width, height) -> None:
+        """Voice ball at the cursor (18.1).
+
+        Vertical from the smoothed sung midi with the same k_phrase as
+        the line colouring; frozen and fading while unvoiced; a bounded
+        comet trail behind it.  Cost is O(trail) — never O(history) —
+        and repaints come only from the 60 Hz timer via set_position.
+        """
+        midi = self._ball.display_midi(self._k_phrase)
+        if midi is None:
+            return
+        opacity = self._ball.opacity(self._now_ms)
+        if opacity <= 0.0:
+            return
+        ball_f0 = 440.0 * (2.0 ** ((self._ball.midi - 69.0) / 12.0))
+        note = geo.active_note(self._now_ms)
+        if note is None:
+            colour, glow = COLOR_BALL_IDLE, False
+        else:
+            err = self._error_cents(ball_f0, self._expected_hz_for_note(note.midi))
+            colour, glow = self._color_for_error(err), True
+        x = int(geo.cursor_x(width))
+        y = int(geo.midi_to_y(midi, height))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setOpacity(opacity)
+        tail = list(self._ball.tail)
+        n = max(len(tail), 1)
+        for k, (t, m) in enumerate(tail):
+            tx = geo.time_to_x(float(t), self._now_ms, width)
+            if tx < 0 or tx > width:
+                continue
+            ty = int(geo.midi_to_y(float(m) - self._k_phrase, height))
+            dot = QColor(colour)
+            dot.setAlpha(int(140 * (k + 1) / n))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(dot)
+            painter.drawEllipse(int(tx) - 2, ty - 2, 4, 4)
+        if glow:
+            halo = QColor(colour)
+            halo.setAlpha(90)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(halo)
+            painter.drawEllipse(
+                x - BALL_HALO_RADIUS_PX, y - BALL_HALO_RADIUS_PX,
+                2 * BALL_HALO_RADIUS_PX, 2 * BALL_HALO_RADIUS_PX,
+            )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(colour)
+        painter.drawEllipse(
+            x - BALL_RADIUS_PX, y - BALL_RADIUS_PX,
+            2 * BALL_RADIUS_PX, 2 * BALL_RADIUS_PX,
+        )
+        painter.restore()
 
     def _line_font(self, pt: int, bold: bool = False) -> QFont:
         """Cached lyric font (paint path must not allocate per frame)."""
