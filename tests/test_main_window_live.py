@@ -35,13 +35,15 @@ def _make_self_stub() -> tuple[types.SimpleNamespace, dict]:
         def set_live_k(self, k):
             stored["k"] = k
 
+    stats: dict = {"frames": 0, "voiced": 0}
     return (
         types.SimpleNamespace(
             _live_k_phrase=0,
             _median_filter=MedianFilter5(),
+            _live_stats=stats,
             roll=_RollStub(),
         ),
-        {"appended": appended, "stored": stored},
+        {"appended": appended, "stored": stored, "stats": stats},
     )
 
 
@@ -147,3 +149,36 @@ def test_output_latency_from_config_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(mw, "_load_audio_params", lambda: (48000, 256, "low"))
     got = mw._load_output_latency()
     assert got == "low"
+
+
+def test_live_flow_counters_count_arrived_and_voiced():
+    """on_live_frame tallies arrived/voiced for the per-second log.
+
+    Mutation guard: deleting the increment must fail here — otherwise
+    the log line silently reports zeros on a live take.
+    """
+    self_ns, captured = _make_self_stub()
+    mw.MainWindow.on_live_frame(self_ns, 1000.0, 440.0, True, 0)
+    mw.MainWindow.on_live_frame(self_ns, 1010.0, 441.0, True, 0)
+    mw.MainWindow.on_live_frame(self_ns, 1020.0, 0.0, False, 0)
+    mw.MainWindow.on_live_frame(self_ns, 1030.0, 439.0, True, 0)
+    assert captured["stats"] == {"frames": 4, "voiced": 3}
+
+
+def test_live_flow_line_reports_four_counters():
+    """The log line carries all four pipeline numbers in order."""
+    import numpy as np
+
+    self_ns, _captured = _make_self_stub()
+    self_ns._live_stats = {"frames": 10, "voiced": 7}
+
+    class _RollStub:
+        def _segments_for_live_f0(self):
+            wt = np.array([1000.0, 1010.0, 1020.0, 1030.0, 1040.0])
+            wf = np.array([440.0, 441.0, 0.0, 439.0, 442.0])
+            wv = np.array([True, True, False, True, True])
+            return (wt, wf, wv), [(0, 2), (3, 5)]
+
+    self_ns.roll = _RollStub()
+    line = mw.MainWindow._live_flow_line(self_ns)
+    assert line == "live flow: arrived=10 voiced=7 in_window=5 segments=2"

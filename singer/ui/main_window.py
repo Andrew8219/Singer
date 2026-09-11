@@ -408,6 +408,12 @@ class MainWindow(QMainWindow):
         # Qt widgets are only touched on the GUI thread.
         self._live_session = None
         self._live_queue: queue.Queue = queue.Queue()
+        # Live flow diagnostics: frames seen by on_live_frame since take
+        # start.  Logged once per second while a take runs (visible in
+        # the debug-console build) to tell "no frames" apart from
+        # "frames rejected / off-window / no segments".
+        self._live_stats = {"frames": 0, "voiced": 0}
+        self._live_log_next = 0.0
 
         # Results screen
         self._results_screen: ResultsScreen | None = None
@@ -710,6 +716,8 @@ class MainWindow(QMainWindow):
         # Свежий take: чистим линию прошлого исполнения.
         self._live_k_phrase = 0
         self._median_filter.reset()
+        self._live_stats = {"frames": 0, "voiced": 0}
+        self._live_log_next = time.monotonic()
         self.roll.set_live_data([], 0)
         while not self._live_queue.empty():
             try:
@@ -805,6 +813,11 @@ class MainWindow(QMainWindow):
         # loops the same add() in order), one ring append, no repaint —
         # repaints are driven by the 60 Hz timer via set_position.
         self._live_k_phrase = k_phrase
+        stats = getattr(self, "_live_stats", None)
+        if stats is not None:
+            stats["frames"] += 1
+            if voiced:
+                stats["voiced"] += 1
         sung = bool(voiced) and f0_hz > 0
         raw = float(f0_hz) if sung else 0.0
         smoothed = self._median_filter.add(raw)
@@ -823,9 +836,36 @@ class MainWindow(QMainWindow):
 
     # ---- frame ---------------------------------------------------------
 
+    def _live_flow_line(self) -> str:
+        """One-line live pipeline counters for the per-second log.
+
+        arrived — frames that reached on_live_frame since take start;
+        voiced — of them with voiced=True (post display gate); in_window —
+        frames inside the piano-roll visible window at the current cursor;
+        segments — voiced runs handed to paint.  Each zero/non-zero
+        pattern points at a different break (dead link, gate/mic, clock
+        skew, gap threshold), so all four are logged, not just a total.
+        """
+        stats = getattr(self, "_live_stats", None) or {}
+        arrived = stats.get("frames", 0)
+        voiced = stats.get("voiced", 0)
+        try:
+            (wt, _wf, _wv), ranges = self.roll._segments_for_live_f0()
+            in_window, segments = len(wt), len(ranges)
+        except Exception:
+            in_window, segments = -1, -1
+        return (
+            f"live flow: arrived={arrived} voiced={voiced} "
+            f"in_window={in_window} segments={segments}"
+        )
+
     def _tick(self) -> None:
         if self._live_session is not None:
             self._drain_live_queue()
+            now = time.monotonic()
+            if now >= self._live_log_next:
+                self._live_log_next = now + 1.0
+                logger.info(self._live_flow_line())
         pos = self.player.position_ms()
         # Draw slightly behind the sound when the driver under-reports latency.
         self.roll.set_position(pos - self.display_offset_ms)
