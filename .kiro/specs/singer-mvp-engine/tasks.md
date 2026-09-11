@@ -621,14 +621,16 @@ The implementation follows a strict order where each module is built with tests 
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
 - Session log 2026-09-11, part 9 — ball redesign (user verdict) + cursor
-  clock fix: cursor line removed (the ball at cursor x is the position
-  mark); take clock drives the window when the player is idle (a cappella
-  froze the window at 0 while frames sailed past: arrived>0/in_window=0
-  on a real take).  Ball always visible: hit green / miss red (binary,
-  20 c boundary), no-note grey, silence falls to a black rest in 300 ms
-  (drop_fraction, tail dissolves with it).  Mutations (50 c band, stale
-  seq, frozen EMA, player-only cursor) kill.  Evidence: docs/ball.png
-  (16 px green run at cursor, 0 red).  Suite: 513 passed.
+  clock fix: take clock drives the window when the player is idle
+  (a cappella froze the window at 0 while frames sailed past:
+  arrived>0/in_window=0 on a real take).  Ball always visible: hit green
+  / miss red (binary, 20 c boundary), no-note grey, silence falls to a
+  black rest in 300 ms (drop_fraction, tail dissolves with it).  Cursor
+  line first removed, then RESTORED per mock (ball rides on it).
+  Flow log gained ball span/drop (pop_span) to catch a frozen ball with
+  numbers.  Mutations (50 c band, stale seq, frozen EMA, player-only
+  cursor, span never resets) kill.  Evidence: docs/ball.png (16 px disc,
+  red vertical present).  Suite: 515 passed.
 - Session log 2026-09-11, part 8 — live-score freeze fix (18.3 follow-up):
   _update_live_score ran the full pipeline on the GUI thread: ~200 ms on
   a 60 s take, ~1 s on a dense real song, every time a note closed — the

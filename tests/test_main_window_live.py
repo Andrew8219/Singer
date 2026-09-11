@@ -172,13 +172,28 @@ def test_live_flow_line_reports_four_counters():
     self_ns, _captured = _make_self_stub()
     self_ns._live_stats = {"frames": 10, "voiced": 7}
 
+    class _BallStub:
+        def pop_span(self):
+            return (69.0, 72.0, 7)
+
+        def drop_fraction(self, now_ms):
+            assert now_ms == 1040.0
+            return 0.0
+
     class _RollStub:
+        _now_ms = 1040.0
+
         def _segments_for_live_f0(self):
             wt = np.array([1000.0, 1010.0, 1020.0, 1030.0, 1040.0])
             wf = np.array([440.0, 441.0, 0.0, 439.0, 442.0])
             wv = np.array([True, True, False, True, True])
             return (wt, wf, wv), [(0, 2), (3, 5)]
 
-    self_ns.roll = _RollStub()
+    roll = _RollStub()
+    roll._ball = _BallStub()
+    self_ns.roll = roll
     line = mw.MainWindow._live_flow_line(self_ns)
-    assert line == "live flow: arrived=10 voiced=7 in_window=5 segments=2"
+    assert line == (
+        "live flow: arrived=10 voiced=7 in_window=5 segments=2 "
+        "ball=69.0..72.0x7 drop=0.00"
+    )

@@ -89,8 +89,8 @@ def main(out_path: str, tmp_dir: str) -> None:
         print(f"ball column: longest green run={best_run}, red px={red_in_column}")
         if best_run < 12:
             raise SystemExit("ball disc not visible at the cursor column")
-        if red_in_column > 50:
-            raise SystemExit("red cursor line still painted")
+        if red_in_column < 300:
+            raise SystemExit("red cursor line missing at its column")
 
 
 if __name__ == "__main__":

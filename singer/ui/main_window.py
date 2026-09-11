@@ -951,9 +951,11 @@ class MainWindow(QMainWindow):
         arrived — frames that reached on_live_frame since take start;
         voiced — of them with voiced=True (post display gate); in_window —
         frames inside the piano-roll visible window at the current cursor;
-        segments — voiced runs handed to paint.  Each zero/non-zero
-        pattern points at a different break (dead link, gate/mic, clock
-        skew, gap threshold), so all four are logged, not just a total.
+        segments — voiced runs handed to paint; ball — sung-midi range and
+        voiced count since the previous line plus the current fall fraction
+        (a narrow range with high voiced means the tracker is stuck, not
+        the paint).  Each zero/non-zero pattern points at a different
+        break, so all are logged, not just a total.
         """
         stats = getattr(self, "_live_stats", None) or {}
         arrived = stats.get("frames", 0)
@@ -963,9 +965,16 @@ class MainWindow(QMainWindow):
             in_window, segments = len(wt), len(ranges)
         except Exception:
             in_window, segments = -1, -1
+        try:
+            lo, hi, n = self.roll._ball.pop_span()
+            drop = self.roll._ball.drop_fraction(self.roll._now_ms)
+            ball = f"{lo:.1f}..{hi:.1f}x{n}" if lo is not None else "--"
+            ball += f" drop={drop:.2f}"
+        except Exception:
+            ball = "?"
         return (
             f"live flow: arrived={arrived} voiced={voiced} "
-            f"in_window={in_window} segments={segments}"
+            f"in_window={in_window} segments={segments} ball={ball}"
         )
 
     def _reset_live_panels(self) -> None:

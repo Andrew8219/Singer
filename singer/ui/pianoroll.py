@@ -29,6 +29,7 @@ from singer.ui.geometry import PianoRollGeometry, ViewConfig
 BACKGROUND = QColor(24, 26, 32)
 GRID_LINE = QColor(40, 44, 54)
 GRID_OCTAVE = QColor(58, 64, 78)
+CURSOR = QColor(240, 84, 84)
 TEXT = QColor(206, 212, 224)
 TEXT_ACTIVE = QColor(255, 255, 255)
 TEXT_DIM = QColor(130, 136, 152)
@@ -98,12 +99,22 @@ class BallState:
         self._fall_ms = float(fall_ms)
         self.midi: float | None = None
         self.last_voiced_ms: float | None = None
+        # Motion window for the flow log: min/max sung midi and voiced
+        # count since the last pop_span().  Answers "the ball does not
+        # move" with numbers — a narrow span means the tracker, not the
+        # paint, is stuck.
+        self._span_min: float | None = None
+        self._span_max: float | None = None
+        self._span_n = 0
 
     def reset(self) -> None:
         """Fresh take: no position, no trail."""
         self._tail.clear()
         self.midi = None
         self.last_voiced_ms = None
+        self._span_min = None
+        self._span_max = None
+        self._span_n = 0
 
     @property
     def tail(self) -> deque[tuple[float, float]]:
@@ -117,6 +128,17 @@ class BallState:
             self.midi = midi
             self.last_voiced_ms = float(song_time_ms)
             self._tail.append((float(song_time_ms), midi))
+            self._span_min = midi if self._span_min is None else min(self._span_min, midi)
+            self._span_max = midi if self._span_max is None else max(self._span_max, midi)
+            self._span_n += 1
+
+    def pop_span(self) -> tuple[float | None, float | None, int]:
+        """Sung-midi range and voiced count since the previous pop."""
+        span = (self._span_min, self._span_max, self._span_n)
+        self._span_min = None
+        self._span_max = None
+        self._span_n = 0
+        return span
 
     def drop_fraction(self, now_ms: float) -> float:
         """0.0 while singing, 1.0 once the ball has fallen to the bottom.
@@ -456,7 +478,8 @@ class PianoRoll(QWidget):
         self._draw_pitch_grid(painter, geo, width, roll_height)
         self._draw_notes(painter, geo, width, roll_height)
         self._draw_live_f0(painter, geo, width, roll_height)
-        # No cursor line: the ball at the cursor x is the position mark.
+        # Cursor line stays (mock format): the ball rides on it.
+        self._draw_cursor(painter, width, roll_height)
         self._draw_ball(painter, geo, width, roll_height)
         self._draw_lyrics(painter, geo, width, roll_height)
         painter.end()
@@ -529,6 +552,11 @@ class PianoRoll(QWidget):
                 last = pts[-1]
                 painter.setPen(QPen(last[2], int(line_h)))
                 painter.drawPoint(int(last[0]), int(last[1]))
+
+    def _draw_cursor(self, painter, width, height) -> None:
+        x = int(self._geometry.cursor_x(width))
+        painter.setPen(QPen(CURSOR, 2))
+        painter.drawLine(x, 0, x, height)
 
     def _draw_ball(self, painter, geo, width, height) -> None:
         """Voice ball at the cursor x (18.1, user-redesigned).

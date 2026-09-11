@@ -8,6 +8,8 @@ the note while the score stays high.
 
 from __future__ import annotations
 
+import pytest
+
 from singer.chart.model import Chart, Note, NoteType, Phrase
 from singer.ui.geometry import PianoRollGeometry
 from singer.ui.pianoroll import (
@@ -117,3 +119,23 @@ def test_unvoiced_frames_never_enter_the_trail():
     for i in range(1, 50):
         ball.update(1000.0 + i * 10.0, 0.0, False)
     assert len(ball.tail) == 1
+
+
+def test_span_reports_sung_range_then_resets():
+    """pop_span answers 'does the ball move' per log interval."""
+    ball = BallState()
+    assert ball.pop_span() == (None, None, 0)
+    ball.update(1000.0, 440.0, True)    # 69.0
+    ball.update(1010.0, 523.25, True)   # ~72.0
+    ball.update(1020.0, 0.0, False)     # silence: not counted
+    ball.update(1030.0, 493.88, True)   # ~71.0
+    lo, hi, n = ball.pop_span()
+    assert (lo, n) == (69.0, 3)
+    assert hi == pytest.approx(72.0, abs=0.01)
+    assert ball.pop_span() == (None, None, 0)
+
+
+def test_span_ignores_silence():
+    ball = BallState()
+    ball.update(1000.0, 0.0, False)
+    assert ball.pop_span() == (None, None, 0)
