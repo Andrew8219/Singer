@@ -325,7 +325,16 @@ class LiveSession:
         with self._lock:
             if self._stopped:
                 raise RuntimeError("LiveSession.live_score() after stop()")
-            raw = list(self._raw)
+            # Deep copy: the pipeline's fresh gate rewrites voiced flags,
+            # and the worker thread keeps appending beside us.  Scoring our
+            # own copies means a preview can never disturb the take — the
+            # final stop() re-derives every verdict from the raw fields.
+            raw = [
+                PitchFrame(
+                    f.song_time_ms, f.f0_hz, f.confidence, f.rms_db, f.voiced
+                )
+                for f in self._raw
+            ]
             tail = self._peek_tail_frames()
             if tail:
                 latest = max(

@@ -41,7 +41,7 @@ def _live_session(tmp_path):
         trace_dir=tmp_path / "traces",
         keep_audio=False,
     )
-    return session
+    return session, chart, wav
 
 
 def _pack(score) -> bytes:
@@ -55,7 +55,7 @@ def _pack(score) -> bytes:
 
 def test_open_note_absent_from_live_score(tmp_path):
     """At 1500 ms note 2 (window closes 1950) is not scored; note 1 is."""
-    session = _live_session(tmp_path)
+    session, _chart, _wav = _live_session(tmp_path)
     early = session.live_score(1500.0)
     assert early.n_notes_total == 1, (
         f"expected only the closed note, got n_notes_total={early.n_notes_total}"
@@ -70,16 +70,37 @@ def test_open_note_absent_from_live_score(tmp_path):
 
 def test_closed_count_tracks_window_closes(tmp_path):
     """Recompute trigger: 0 before the song, 1 mid-way, all at the end."""
-    session = _live_session(tmp_path)
+    session, _chart, _wav = _live_session(tmp_path)
     assert session.closed_count(0.0) == 0
     assert session.closed_count(1500.0) == 1
     assert session.closed_count(100000.0) == 2
     session.stop()
 
 
+def test_previews_do_not_perturb_the_final(tmp_path):
+    """Two previews then stop() still equals a fresh offline run.
+
+    The preview pipeline re-derives every verdict on its own frame
+    copies (deep snapshot under the session lock); the take's raw
+    frames keep their objects, order and flags, so the final is
+    exactly what it would be had no preview ever run.
+    """
+    session, chart, wav = _live_session(tmp_path)
+    before = [id(f) for f in session._raw]
+    session.live_score(1500.0)
+    session.live_score(100000.0)
+    assert [id(f) for f in session._raw] == before
+    stopped = session.stop()
+    offline = PerformanceEngine(ConfigStore()).run_offline(
+        chart, wav, db_path=tmp_path / "off.db",
+        trace_dir=tmp_path / "off_traces", keep_audio=False,
+    )
+    assert _pack(stopped.score) == _pack(offline.score)
+
+
 def test_live_score_equals_stop_after_last_note(tmp_path):
     """Same frames, same phases → bitwise-identical totals and finals."""
-    session = _live_session(tmp_path)
+    session, _chart, _wav = _live_session(tmp_path)
     preview = session.live_score(100000.0)
     final = session.stop()
     assert _pack(preview) == _pack(final.score), (
@@ -114,6 +135,67 @@ def test_dimension_means_four_fields_same_weights():
     empty = dimension_means([[ns1]], [[n1]], golden_weight=2.0)
     assert set(empty) == {"pitch", "rhythm", "duration", "stability"}
     assert all(v is not None for v in empty.values())
+
+
+def _panel_stub():
+    import queue
+    import types
+
+    texts: dict[str, str] = {}
+
+    class _Label:
+        def __init__(self, key: str):
+            self._key = key
+
+        def setText(self, text: str) -> None:
+            texts[self._key] = text
+
+    ns = types.SimpleNamespace(
+        _live_session=None,
+        _live_clock=None,
+        _live_last_closed=-1,
+        _live_take_seq=7,
+        _live_score_busy=False,
+        _live_score_inbox=queue.Queue(),
+        _live_score_shown={
+            "total": None, "pitch": None, "stability": None,
+            "rhythm": None, "duration": None,
+        },
+        score_label=_Label("total"),
+        _tile_labels={k: _Label(k) for k, _n in mw.TILE_DEFS},
+    )
+    ns._apply_live_score = lambda perf, closed: (
+        mw.MainWindow._apply_live_score(ns, perf, closed)
+    )
+    return ns, texts
+
+
+def test_background_result_applies_to_panels():
+    """A finished worker job paints the score label and all four tiles."""
+    self_ns, texts = _panel_stub()
+    perf = _fake_perf(80.0, {"pitch": 70.0, "stability": 60.0,
+                             "rhythm": 90.0, "duration": 50.0})
+    mw.MainWindow._apply_live_score(self_ns, perf, 3)
+    assert self_ns._live_last_closed == 3
+    assert texts["total"] == "80.0 / 100"
+    assert all(texts[k] != "" and "–" not in texts[k]
+               for k in ("pitch", "stability", "rhythm", "duration"))
+
+
+def test_stale_generation_result_is_dropped():
+    """A job from a previous take (restart mid-flight) never paints."""
+    self_ns, texts = _panel_stub()
+    session = types.SimpleNamespace(
+        closed_count=lambda now: 5,
+        live_score=lambda now: _fake_perf(10.0, {}),
+    )
+    # Ran under seq 7, take restarted twice since.
+    mw.MainWindow._score_live_in_background(self_ns, session, 5000.0, 5, 7)
+    self_ns._live_take_seq = 9
+    self_ns._live_session = None  # no new work may start either
+    mw.MainWindow._update_live_score(self_ns)
+    assert self_ns._live_last_closed == -1
+    assert texts == {}
 
 
 def test_tiles_are_exactly_the_four_scored_dimensions():

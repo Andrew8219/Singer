@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 import queue
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -458,8 +459,16 @@ class MainWindow(QMainWindow):
         self._live_stats = {"frames": 0, "voiced": 0}
         self._live_log_next = 0.0
         # Live score display (18.3): EMA-smoothed total + four tiles.
+        # The pipeline re-run (up to ~1 s on a long song) must never run
+        # on the GUI thread — that froze the window every couple of
+        # seconds.  One background job at a time; results come back
+        # through the inbox and are applied on the next tick.  The take
+        # sequence drops results from a previous take (restart mid-flight).
         self._live_clock = None
         self._live_last_closed = -1
+        self._live_take_seq = 0
+        self._live_score_busy = False
+        self._live_score_inbox: queue.Queue = queue.Queue()
         self._live_score_shown: dict[str, float | None] = {
             "total": None, "pitch": None, "stability": None,
             "rhythm": None, "duration": None,
@@ -788,6 +797,13 @@ class MainWindow(QMainWindow):
         self._live_log_next = time.monotonic()
         self._live_clock = get_position_ms
         self._live_last_closed = -1
+        self._live_take_seq += 1
+        self._live_score_busy = False
+        while not self._live_score_inbox.empty():
+            try:
+                self._live_score_inbox.get_nowait()
+            except queue.Empty:
+                break
         self._live_score_shown = {
             "total": None, "pitch": None, "stability": None,
             "rhythm": None, "duration": None,
@@ -941,7 +957,7 @@ class MainWindow(QMainWindow):
             self._tile_labels[key].setText(f"{caption}\n–")
 
     def _update_live_score(self) -> None:
-        """Recompute the live score (1 Hz) and fold it into the panels.
+        """Fold finished background scores into the panels; start new work.
 
         The number comes from ``LiveSession.live_score`` — the final
         pipeline over closed notes, smoothed here with a ~0.5 s EMA so
@@ -949,10 +965,23 @@ class MainWindow(QMainWindow):
         approximated: unfinished notes simply wait for their close.
         The full re-run fires only when a new note closed (same rule as
         scoring) — between closes the closed set is identical, so
-        re-running would burn O(frames) for the same numbers.
+        re-running would burn O(frames) for the same numbers.  The
+        computation itself runs on a worker thread: on a long song it
+        takes up to ~1 s, and running it here froze the window.
         """
+        # Finished jobs first, newest last; a result from a previous take
+        # (restart while it was in flight) is dropped, not painted.
+        while True:
+            try:
+                perf, closed, seq = self._live_score_inbox.get_nowait()
+            except queue.Empty:
+                break
+            if seq == self._live_take_seq:
+                self._apply_live_score(perf, closed)
         session = self._live_session
         if session is None or self._live_clock is None:
+            return
+        if self._live_score_busy:
             return
         try:
             now_song_ms = float(self._live_clock())
@@ -961,8 +990,30 @@ class MainWindow(QMainWindow):
         closed = session.closed_count(now_song_ms)
         if closed == self._live_last_closed:
             return
+        self._live_score_busy = True
+        threading.Thread(
+            target=self._score_live_in_background,
+            args=(session, now_song_ms, closed, self._live_take_seq),
+            daemon=True,
+        ).start()
+
+    def _score_live_in_background(
+        self, session, now_song_ms: float, closed: int, seq: int
+    ) -> None:
+        """Run one live-score pipeline off the GUI thread (18.3)."""
+        try:
+            perf = session.live_score(now_song_ms)
+        except Exception:
+            logger.exception("live score background computation failed")
+            perf = None
+        self._live_score_inbox.put((perf, closed, seq))
+        self._live_score_busy = False
+
+    def _apply_live_score(self, perf, closed: int) -> None:
+        """Paint one finished background result (None = failed, retry)."""
+        if perf is None:
+            return
         self._live_last_closed = closed
-        perf = session.live_score(now_song_ms)
         alpha = 1.0 - math.exp(-1.0 / LIVE_SCORE_TAU_S)
         self._live_score_shown = _smooth_live_numbers(
             self._live_score_shown, perf, alpha

@@ -620,6 +620,16 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 8 — live-score freeze fix (18.3 follow-up):
+  _update_live_score ran the full pipeline on the GUI thread: ~200 ms on
+  a 60 s take, ~1 s on a dense real song, every time a note closed — the
+  reported 2 s-period microfreeze.  Now one background worker at a time
+  (inbox + take-generation guard against stale paints), panels applied on
+  the tick; live_score snapshots frames by deep copy under the session
+  lock so a preview re-derives verdicts hermetically.  Shallow-copy
+  mutation does NOT kill single-threaded (deterministic recompute) —
+  reported honestly; kept as race insurance, guarantee pinned end-to-end
+  (two previews then stop == fresh offline).  Suite: 510 passed.
 - Session log 2026-09-11, part 7 — 18.3 live score + tiles:
   LiveSession.live_score(now) runs _run_scoring_pipeline (extracted from
   _score_raw_frames, behavior-neutral) with skip_open_after_ms: same
