@@ -68,29 +68,51 @@ def main(out_path: str, tmp_dir: str) -> None:
         from singer.ui.pianoroll import LYRIC_STRIP_PX
 
         ball = window.roll._ball
-        print(f"ball midi: {ball.midi:.2f}, drop: {ball.drop_fraction(2500.0):.2f}")
+        print(f"ball midi: {ball.midi:.2f}, drop: {ball.drop_fraction():.2f}")
         img = pixmap.toImage()
         bx0 = int(window.roll.width() / 3) - 8
         bx1 = bx0 + 16
         # The disc (r=8) leaves a tall vertical green run in its column;
         # the flat line alone leaves only a few pixels.
-        best_run, red_in_column = 0, 0
-        for x in range(bx0, bx1):
-            run = 0
-            for y in range(img.height()):
-                c = img.pixelColor(x, y)
-                if c.green() > 150 and c.red() < 120 and c.blue() < 120:
-                    run += 1
-                    best_run = max(best_run, run)
-                else:
-                    run = 0
-                if c.red() > 150 and c.green() < 120 and c.blue() < 120:
-                    red_in_column += 1
+        best_run, red_in_column = _column_stats(img, bx0, bx1)
         print(f"ball column: longest green run={best_run}, red px={red_in_column}")
         if best_run < 12:
             raise SystemExit("ball disc not visible at the cursor column")
         if red_in_column < 300:
             raise SystemExit("red cursor line missing at its column")
+
+        # Lag case: cursor parked past the song end, where no note is
+        # active.  The hit is judged against the note sounding at the
+        # ball's own (lagging) time, so the ball stays green — a
+        # cursor-time lookup would paint it grey here.
+        window.roll.set_position(8000.0)
+        window.roll.repaint()
+        app.processEvents()
+        lag_path = str(Path(out_path).with_name("ball_lag.png"))
+        lag = window.grab()
+        if not lag.save(lag_path):
+            raise SystemExit(f"failed to save {lag_path}")
+        lag_run, _ = _column_stats(lag.toImage(), bx0, bx1)
+        print(f"lag ball column: longest green run={lag_run}")
+        if lag_run < 12:
+            raise SystemExit("lagged ball lost its hit colour")
+
+
+def _column_stats(img, bx0: int, bx1: int) -> tuple[int, int]:
+    """Longest vertical green run + red pixels in a cursor column."""
+    best_run, red_in_column = 0, 0
+    for x in range(bx0, bx1):
+        run = 0
+        for y in range(img.height()):
+            c = img.pixelColor(x, y)
+            if c.green() > 150 and c.red() < 120 and c.blue() < 120:
+                run += 1
+                best_run = max(best_run, run)
+            else:
+                run = 0
+            if c.red() > 150 and c.green() < 120 and c.blue() < 120:
+                red_in_column += 1
+    return best_run, red_in_column
 
 
 if __name__ == "__main__":

@@ -620,6 +620,15 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 10 — ball pinned down in real takes:
+  real flow log showed drop=1.00 with healthy voiced: frames reach the UI
+  ~1 s late by construction (pitch superblock), so cursor-relative age
+  was 1.0 in every real take while fake tests deliver instantly.  Age is
+  now stream-relative (last seen minus last voiced); the hit is judged
+  against the note at the ball's own time, not the cursor's (already the
+  next one mid-phrase).  Mutations (always-down, cursor-time note) kill —
+  the latter via a lag screenshot (cursor past song end, ball stays
+  green).  Evidence: docs/ball.png + docs/ball_lag.png.  Suite: 516.
 - Session log 2026-09-11, part 9 — ball redesign (user verdict) + cursor
   clock fix: take clock drives the window when the player is idle
   (a cappella froze the window at 0 while frames sailed past:

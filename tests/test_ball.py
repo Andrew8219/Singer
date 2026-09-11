@@ -64,28 +64,44 @@ def test_octave_below_needs_k_phrase():
     )
 
 
-def test_silence_freezes_pitch_and_falls():
-    """voiced=False changes no coordinate; the drop runs 0 -> 1."""
+def test_silence_freezes_pitch_and_falls_in_stream_time():
+    """voiced=False changes no coordinate; the drop runs 0 -> 1 as the
+    stream (not the cursor) advances past the last voiced frame."""
     ball = BallState()
     ball.update(1500.0, 440.0, True)
+    assert ball.drop_fraction() == 0.0
     ball.update(1600.0, 0.0, False)
-    ball.update(1700.0, 0.0, False)
-    assert ball.midi == 69.0
-    assert ball.drop_fraction(1500.0) == 0.0
-    mid = ball.drop_fraction(1600.0)
+    mid = ball.drop_fraction()
+    assert mid == (1600.0 - 1500.0) / 300.0
     assert 0.0 < mid < 1.0
-    assert ball.drop_fraction(1900.0) == 1.0
+    ball.update(1900.0, 0.0, False)
+    assert ball.drop_fraction() == 1.0
+    assert ball.midi == 69.0
     # First voiced frame back restores the top at the new pitch.
     ball.update(2000.0, 523.25, True)
-    assert ball.drop_fraction(2000.0) == 0.0
+    assert ball.drop_fraction() == 0.0
     assert ball.midi > 69.0
+
+
+def test_drop_ignores_cursor_lag():
+    """A ~1 s old voiced frame with a cursor far ahead still reads fresh.
+
+    Regression for the pinned-down ball: frames reach the UI about a
+    superblock late, so cursor-relative age was 1.0 in every real take
+    while the stream itself kept singing.
+    """
+    ball = BallState()
+    for i in range(100):
+        ball.update(100000.0 + i * 10.0, 440.0, True)
+    # Cursor (or wall clock) 5 s ahead of the stream changes nothing.
+    assert ball.drop_fraction() == 0.0
 
 
 def test_fresh_ball_rests_at_the_bottom():
     """No voice ever: no coordinate, fully dropped (black, bottom)."""
     ball = BallState()
     assert ball.display_midi(0) is None
-    assert ball.drop_fraction(99999.0) == 1.0
+    assert ball.drop_fraction() == 1.0
 
 
 def test_hit_color_is_binary():

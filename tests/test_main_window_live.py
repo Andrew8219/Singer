@@ -176,8 +176,7 @@ def test_live_flow_line_reports_four_counters():
         def pop_span(self):
             return (69.0, 72.0, 7)
 
-        def drop_fraction(self, now_ms):
-            assert now_ms == 1040.0
+        def drop_fraction(self):
             return 0.0
 
     class _RollStub:

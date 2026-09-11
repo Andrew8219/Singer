@@ -967,7 +967,7 @@ class MainWindow(QMainWindow):
             in_window, segments = -1, -1
         try:
             lo, hi, n = self.roll._ball.pop_span()
-            drop = self.roll._ball.drop_fraction(self.roll._now_ms)
+            drop = self.roll._ball.drop_fraction()
             ball = f"{lo:.1f}..{hi:.1f}x{n}" if lo is not None else "--"
             ball += f" drop={drop:.2f}"
         except Exception:

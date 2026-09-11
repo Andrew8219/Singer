@@ -99,6 +99,12 @@ class BallState:
         self._fall_ms = float(fall_ms)
         self.midi: float | None = None
         self.last_voiced_ms: float | None = None
+        # Newest frame seen, voiced or not: the ball's age is measured
+        # inside the stream (last seen minus last voiced), never against
+        # the cursor.  Frames reach the UI ~1 s late by construction (the
+        # pitch superblock), so cursor-relative age is always 1.0 in real
+        # singing and the ball would sit black at the bottom forever.
+        self.last_seen_ms: float | None = None
         # Motion window for the flow log: min/max sung midi and voiced
         # count since the last pop_span().  Answers "the ball does not
         # move" with numbers — a narrow span means the tracker, not the
@@ -112,6 +118,7 @@ class BallState:
         self._tail.clear()
         self.midi = None
         self.last_voiced_ms = None
+        self.last_seen_ms = None
         self._span_min = None
         self._span_max = None
         self._span_n = 0
@@ -123,6 +130,7 @@ class BallState:
 
     def update(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
         """One display frame.  Silence freezes the ball (no coordinate)."""
+        self.last_seen_ms = float(song_time_ms)
         if voiced and f0_hz > 0:
             midi = 69.0 + 12.0 * math.log2(f0_hz / 440.0)
             self.midi = midi
@@ -140,16 +148,18 @@ class BallState:
         self._span_n = 0
         return span
 
-    def drop_fraction(self, now_ms: float) -> float:
-        """0.0 while singing, 1.0 once the ball has fallen to the bottom.
+    def drop_fraction(self) -> float:
+        """0.0 while voice flows, 1.0 once the ball has fallen down.
 
-        Silence freezes the pitch coordinate; the widget interpolates
-        the drawn position from the last sung height down to the rest
-        line over the fall time.  A ball that never sang rests at 1.0.
+        Measured strictly inside the stream (newest frame seen minus
+        last voiced one).  The cursor runs ~1 s ahead of the frames by
+        construction, so measuring against it would pin the ball down
+        in every real take.  A ball that never sang rests at 1.0.
         """
-        if self.last_voiced_ms is None:
+        if self.last_voiced_ms is None or self.last_seen_ms is None:
             return 1.0
-        return min(1.0, max(0.0, (now_ms - self.last_voiced_ms) / self._fall_ms))
+        gap = self.last_seen_ms - self.last_voiced_ms
+        return min(1.0, max(0.0, gap / self._fall_ms))
 
     def display_midi(self, k_phrase: int) -> float | None:
         """Sung midi corrected into the chart octave for drawing."""
@@ -570,7 +580,7 @@ class PianoRoll(QWidget):
         """
         rest_y = height - BALL_REST_PX
         midi = self._ball.display_midi(self._k_phrase)
-        drop = self._ball.drop_fraction(self._now_ms)
+        drop = self._ball.drop_fraction()
         if midi is None:
             # Never sung: black ball resting at the bottom.
             y, colour, glow = rest_y, COLOR_BALL_SILENT, False
@@ -581,7 +591,11 @@ class PianoRoll(QWidget):
                 colour, glow = COLOR_BALL_SILENT, False
             else:
                 ball_f0 = 440.0 * (2.0 ** ((self._ball.midi - 69.0) / 12.0))
-                note = geo.active_note(self._now_ms)
+                # Hit against the note sounding at the ball's own time:
+                # the frames lag the cursor by the pitch superblock, so
+                # the cursor's note is already the next one mid-phrase.
+                ref_ms = self._ball.last_voiced_ms  # not None here (drop<1 implies voiced seen)
+                note = geo.active_note(ref_ms) if ref_ms is not None else None
                 if note is None:
                     colour, glow = COLOR_BALL_IDLE, False
                 else:
