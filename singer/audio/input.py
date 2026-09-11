@@ -13,6 +13,7 @@ from the worker side where it can be handled normally.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -195,6 +196,25 @@ class InputStream:
 
     # ---- stream lifecycle ------------------------------------------------
 
+    @staticmethod
+    def _rate_mismatch_note(requested_hz: int, actual_hz: float) -> str | None:
+        """Explain a device/requested rate mismatch as pitch shift, if any.
+
+        A silent mismatch retunes every tracked pitch by
+        ``1200*log2(actual/requested)`` cents (a 44100 Hz mic behind a
+        48000 Hz assumption reads ~148 cents flat) and skews every
+        timestamp the same ratio.  Returns the human-readable warning or
+        ``None`` when the rates agree within 1 Hz.
+        """
+        if abs(float(actual_hz) - requested_hz) < 1.0:
+            return None
+        cents = 1200.0 * math.log2(float(actual_hz) / requested_hz)
+        return (
+            f"input device runs at {actual_hz:.0f} Hz, not the requested "
+            f"{requested_hz} Hz: tracked pitch shifts by {cents:+.0f} cents "
+            f"and timestamps skew — set audio.sample_rate to the device rate"
+        )
+
     def _open_stream(self) -> None:
         try:
             import sounddevice as sd
@@ -210,6 +230,12 @@ class InputStream:
             callback=self._callback,
         )
         self._stream.start()
+        note = self._rate_mismatch_note(
+            self.config.sample_rate,
+            float(getattr(self._stream, "samplerate", self.config.sample_rate)),
+        )
+        if note is not None:
+            logger.warning("InputStream %s", note)
 
     def _close_stream(self) -> None:
         stream, self._stream = self._stream, None

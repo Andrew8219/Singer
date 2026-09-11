@@ -620,6 +620,15 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 11 — jerky ball + flat hearing:
+  Lab repro (tools/diag_octaves.py): YIN clean to SNR 10 dB, 15.1% slipped
+  frames at SNR 5 dB (runs 1-4) — intermittent octave locks pull the pitch
+  median down (user oversings sharp) and jerk the ball.  Display-only fix:
+  StreamingOctaveCorrector on the on_live_frame path (median first, then
+  corrector with 2-frame backdating; scoring untouched): 5.8% -> 2.4%
+  residual.  Plus an input rate-mismatch guard (44100-behind-48000 reads
+  ~147 c flat) and a resample->YIN no-bias pin (<=5 c).  Mutations (bypass
+  corrector, silent guard, +500 Hz ratio) kill.  Suite: 520 passed.
 - Session log 2026-09-11, part 10 — ball pinned down in real takes:
   real flow log showed drop=1.00 with healthy voiced: frames reach the UI
   ~1 s late by construction (pitch superblock), so cursor-relative age

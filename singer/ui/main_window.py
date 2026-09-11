@@ -15,6 +15,7 @@ import math
 import queue
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,8 @@ from singer.chart.model import Chart
 from singer.chart.ultrastar import UltraStarParser
 from singer.config.store import ConfigStore
 from singer.engine import PerformanceEngine
+from singer.pitch.base import PitchFrame
+from singer.pitch.postprocess import StreamingOctaveCorrector
 from singer.ui.pianoroll import PianoRoll
 from singer.ui.results import ResultsScreen, format_score
 from singer.ui.smoothing import MedianFilter5
@@ -463,6 +466,11 @@ class MainWindow(QMainWindow):
         # Live F0 display: incremental median filter feeding the roll's
         # bounded ring (full history lives in LiveSession, not here).
         self._median_filter = MedianFilter5()
+        # Display-only octave repair for brief tracker slips (a singer's
+        # complaint: the ball jerks).  Built per take in _start_live;
+        # None keeps the old direct path (tests, no-take frames).
+        self._display_corrector: StreamingOctaveCorrector | None = None
+        self._display_pending: deque = deque()
         self._live_k_phrase = 0
         # Live take (15.1.4): engine session + worker→GUI frame queue.
         # The engine calls the sink from the audio worker thread, so frames
@@ -811,6 +819,9 @@ class MainWindow(QMainWindow):
         # Свежий take: чистим линию прошлого исполнения.
         self._live_k_phrase = 0
         self._median_filter.reset()
+        self._display_corrector = StreamingOctaveCorrector(store.default)
+        self._display_corrector.reset()
+        self._display_pending.clear()
         self._live_stats = {"frames": 0, "voiced": 0}
         self._live_log_next = time.monotonic()
         self._live_clock = get_position_ms
@@ -931,9 +942,34 @@ class MainWindow(QMainWindow):
         raw = float(f0_hz) if sung else 0.0
         smoothed = self._median_filter.add(raw)
         shown = float(smoothed) if smoothed is not None else raw
-        self.roll.append_live_frame(
-            float(song_time_ms), shown if sung else 0.0, sung)
+        corrector = getattr(self, "_display_corrector", None)
+        if corrector is None:
+            self.roll.append_live_frame(
+                float(song_time_ms), shown if sung else 0.0, sung)
+        else:
+            self._append_corrected(float(song_time_ms), shown, sung)
         self.roll.set_live_k(k_phrase)
+
+    def _append_corrected(
+        self, song_time_ms: float, f0_hz: float, sung: bool
+    ) -> None:
+        """Display-only octave repair for brief tracker slips.
+
+        The streaming corrector holds each frame back until two frames
+        of context exist, so verdicts arrive ~20 ms late; they are
+        matched back to their own timestamps from a pending queue.
+        Voicing rides along untouched (the corrector never judges it).
+        Scoring never sees any of this — it re-derives everything from
+        the raw trace at stop().
+        """
+        # Confidence/RMS are dummies: the corrector reads voiced, f0 and
+        # timestamps only (see StreamingOctaveCorrector._decide).
+        probe = PitchFrame(song_time_ms, f0_hz, 1.0, -20.0, sung)
+        self._display_pending.append((song_time_ms, sung))
+        for fixed in self._display_corrector.push(probe):
+            past_ms, was_sung = self._display_pending.popleft()
+            self.roll.append_live_frame(
+                past_ms, float(fixed) if was_sung else 0.0, was_sung)
 
     def _toggle_results(self) -> None:
         """Show/hide the results screen."""

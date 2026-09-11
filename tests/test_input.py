@@ -144,6 +144,45 @@ def test_song_time_is_monotonic_with_latency_compensation():
         )
 
 
+def test_rate_mismatch_note_reports_cents_shift():
+    """A silent device/requested rate mismatch retunes every pitch.
+
+    44100 Hz behind a 48000 Hz assumption reads ~148 cents flat, so the
+    message must name the device rate and the shift.  Exact agreement
+    (within 1 Hz) stays silent.
+    """
+    assert InputStream._rate_mismatch_note(48000, 48000.0) is None
+    assert InputStream._rate_mismatch_note(48000, 48000.5) is None
+    note = InputStream._rate_mismatch_note(48000, 44100.0)
+    assert note is not None
+    assert "44100" in note and "147" in note
+
+
+def test_resample_then_yin_has_no_systematic_bias():
+    """48 kHz 440 Hz tone -> resample -> YIN reads 440 Hz within 5 cents.
+
+    Pins the resampling ratio: a wrong ratio would transpose every sung
+    pitch (and the singer would rightly complain the app hears flat).
+    """
+    from singer.pitch.backend_yin import YinBackend
+
+    sr = 48000
+    t = np.arange(sr // 2, dtype=np.float64) / sr
+    tone = (0.5 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    stream, _ = _make_stream(sample_rate=sr, blocksize=480)
+    down = stream._resample(tone)
+    cfg = {
+        "pitch": {"yin_frame_length": 1024, "yin_hop_size": 160,
+                  "yin_threshold": 0.15},
+        "voicing": {"f0_min_hz": 65.0, "f0_max_hz": 1200.0},
+    }
+    frames = YinBackend(cfg).process_block(down, 0.0)
+    f0s = np.array([f.f0_hz for f in frames])
+    assert len(f0s) > 10
+    err_cents = 1200.0 * np.log2(float(np.median(f0s)) / 440.0)
+    assert abs(err_cents) <= 5.0, f"resample chain biased: {err_cents:.1f} cents"
+
+
 def test_callback_exception_is_captured_not_raised():
     class BadBuffer(RingBuffer):
         def write(self, samples):

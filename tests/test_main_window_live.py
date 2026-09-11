@@ -151,6 +151,73 @@ def test_output_latency_from_config_roundtrip(tmp_path, monkeypatch):
     assert got == "low"
 
 
+def _corrector_stub() -> tuple[types.SimpleNamespace, dict]:
+    """Stub with a real display corrector (octave section only)."""
+    from collections import deque
+
+    from singer.pitch.postprocess import StreamingOctaveCorrector
+
+    appended: list[tuple[float, float, bool]] = []
+    stored: dict = {"k": None}
+
+    class _RollStub:
+        def append_live_frame(self, t, f0, voiced):
+            appended.append((t, f0, voiced))
+
+        def set_live_k(self, k):
+            stored["k"] = k
+
+    octave_cfg = {
+        "octave": {
+            "error_min_semitones": 11.0,
+            "error_max_semitones": 13.0,
+            "max_jump_duration_ms": 60.0,
+            "max_lookahead_frames": 2,
+        }
+    }
+    return (
+        types.SimpleNamespace(
+            _display_corrector=StreamingOctaveCorrector(octave_cfg),
+            _display_pending=deque(),
+            roll=_RollStub(),
+        ),
+        {"appended": appended, "stored": stored},
+    )
+
+
+def _feed_corrected(self_ns, values, start_ms=1000.0, hop_ms=10.0):
+    for i, f0 in enumerate(values):
+        mw.MainWindow._append_corrected(
+            self_ns, start_ms + i * hop_ms, f0, True)
+
+
+def test_display_corrector_repairs_brief_slip():
+    """A 2-frame octave jump never reaches the roll (repaired to ~440).
+
+    The median already kills most 1-2 frame runs; this pins the
+    corrector itself by feeding it post-median values.  Verdicts lag
+    two frames and are matched back to their own timestamps.
+    """
+    self_ns, captured = _corrector_stub()
+    seq = [440.0] * 5 + [880.0, 880.0] + [440.0] * 5
+    _feed_corrected(self_ns, seq)
+    appended = captured["appended"]
+    assert len(appended) == len(seq) - 2  # lookahead delay, no flush live
+    assert [t for t, _f, _v in appended] == [1000.0 + i * 10.0 for i in range(10)]
+    assert all(f < 600.0 for _t, f, _v in appended), (
+        [f for _t, f, _v in appended]
+    )
+
+
+def test_display_corrector_passes_sustained_octave():
+    """A 6-frame run is the singer (or a real lock), not a glitch."""
+    self_ns, captured = _corrector_stub()
+    seq = [440.0] * 3 + [880.0] * 6 + [440.0] * 5
+    _feed_corrected(self_ns, seq)
+    appended = captured["appended"]
+    assert max(f for _t, f, _v in appended) > 600.0
+
+
 def test_live_flow_counters_count_arrived_and_voiced():
     """on_live_frame tallies arrived/voiced for the per-second log.
 
