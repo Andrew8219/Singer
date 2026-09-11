@@ -33,8 +33,12 @@ class AudioPlayer:
     roll, and later the scoring pipeline, read time from here and nowhere else.
     """
 
-    def __init__(self, blocksize: int = 512):  # math constant: 512 = default PortAudio block in frames
+    def __init__(self, blocksize: int = 512,  # math constant: 512 = default PortAudio block in frames
+                 output_latency: str | float = "low"):
         self.blocksize = blocksize
+        # PortAudio preset ("low"/"high") or seconds.  Was: argument omitted
+        # (= device default, measured 192 ms here); "low" gives ~107 ms.
+        self.output_latency_requested: str | float = output_latency
         self.samplerate: int = 0
         self.channels: int = 0
         self._data: np.ndarray | None = None
@@ -89,6 +93,75 @@ class AudioPlayer:
     def is_playing(self) -> bool:
         return self._playing
 
+    # ---- output device selection ---------------------------------------
+
+    @staticmethod
+    def _low_latency_output_device(sd) -> tuple[int | None, str]:
+        """Pick the default output device of the lowest-latency host API.
+
+        On Windows PortAudio defaults to the MME host API, which reports
+        hundreds of milliseconds of output latency no matter what
+        ``latency="low"`` asks for -- a measured 392 ms on this project's
+        target machine.  The same speakers are also exposed through WASAPI
+        and WDM-KS, where the same request yields 10-30 ms.  The host API,
+        not the latency hint, is what decides.
+
+        Returns ``(device_index, human_readable_name)``; ``(None, ...)``
+        means "keep PortAudio's default", which is also what happens on
+        platforms where none of the preferred APIs exist (Linux, macOS).
+        """
+        preferred = ("WASAPI", "WDM-KS", "Windows DirectSound")
+        try:
+            hostapis = sd.query_hostapis()
+        except Exception:  # pragma: no cover - defensive
+            return None, "default"
+        for wanted in preferred:
+            for api in hostapis:
+                if wanted.lower() not in str(api.get("name", "")).lower():
+                    continue
+                index = api.get("default_output_device", -1)
+                if index is not None and index >= 0:
+                    return int(index), str(api.get("name"))
+        return None, "default"
+
+    def _open_output_stream(self, sd, callback):
+        """Open the output stream, preferring a low-latency host API.
+
+        Falls back to PortAudio's default device if the preferred one
+        refuses the stream -- WASAPI in shared mode rejects sample rates
+        that do not match the device mix format, and a silent song is a
+        far worse outcome than a laggy one.
+        """
+        device, api_name = self._low_latency_output_device(sd)
+
+        def _open(dev):
+            stream = sd.OutputStream(
+                samplerate=self.samplerate,
+                channels=self.channels,
+                dtype="float32",
+                blocksize=self.blocksize,
+                latency=self.output_latency_requested,
+                device=dev,
+                callback=callback,
+                finished_callback=self._on_finished,
+            )
+            stream.start()
+            return stream
+
+        if device is not None:
+            try:
+                stream = _open(device)
+                logger.info("Output via %s (device %d)", api_name, device)
+                return stream
+            except Exception as exc:
+                logger.warning(
+                    "%s output unavailable (%s); falling back to the default device",
+                    api_name, exc,
+                )
+        stream = _open(None)
+        logger.info("Output via PortAudio default device")
+        return stream
+
     # ---- transport -----------------------------------------------------
 
     def play(self) -> None:
@@ -120,15 +193,7 @@ class AudioPlayer:
             outdata[:] = data[start:end]
             clock.advance(frames)
 
-        self._stream = sd.OutputStream(
-            samplerate=self.samplerate,
-            channels=self.channels,
-            dtype="float32",
-            blocksize=self.blocksize,
-            callback=callback,
-            finished_callback=self._on_finished,
-        )
-        self._stream.start()
+        self._stream = self._open_output_stream(sd, callback)
         # PortAudio reports latency only once the stream exists. For an
         # OutputStream `latency` may be a scalar; for duplex streams it is
         # (input, output) -- accept both shapes.

@@ -3,6 +3,11 @@ audio:
   sample_rate: 48000
   blocksize: 256
   buffer_size_s: 2.0
+  # PortAudio output-latency preset ("low"/"high") or seconds as float.
+  # The player used to omit the argument entirely, taking the device
+  # default (measured 192 ms here); "low" negotiates ~107 ms on the same
+  # device.  Display sync below that is covered by ui.display_offset_ms.
+  output_latency: "low"
 
 leakage:
   # ПРЕВЫШЕНИЕ RMS во время тона над уровнем базового шума (baseline), в дБ.

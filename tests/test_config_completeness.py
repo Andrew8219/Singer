@@ -42,9 +42,14 @@ def test_config_audio_section(default_config):
     assert "sample_rate" in audio
     assert "blocksize" in audio
     assert "buffer_size_s" in audio
+    assert "output_latency" in audio
     assert isinstance(audio["sample_rate"], int)
     assert isinstance(audio["blocksize"], int)
     assert isinstance(audio["buffer_size_s"], (int, float))
+    lat = audio["output_latency"]
+    assert (isinstance(lat, str) and lat in ("low", "high")) or (
+        isinstance(lat, (int, float)) and lat > 0
+    ), f"audio.output_latency must be a PortAudio preset or seconds, got {lat!r}"
 
 
 def test_config_leakage_section(default_config):

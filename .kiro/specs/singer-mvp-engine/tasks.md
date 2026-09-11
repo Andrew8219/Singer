@@ -620,12 +620,31 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 6 — output latency (item 9):
+  392 ms in the status bar came from the host API, not the latency hint:
+  PortAudio defaults to MME on Windows (hundreds of ms whatever
+  latency="low" asks).  AudioPlayer now opens the default output device
+  of WASAPI else WDM-KS else DirectSound (10-30 ms for the same request),
+  falling back to the PortAudio default when the preferred device refuses
+  (e.g. WASAPI vs mismatched mix rate — a silent song is worse than a
+  laggy one).  Also wired: audio.output_latency + blocksize from config
+  into AudioPlayer (was: 512 default vs 256 in config), status-bar value
+  is the negotiated stream latency.  Tests: test_player_latency (fake
+  sounddevice pins the kwarg), test_player_hostapi (order + fallback);
+  both mutations (drop latency kwarg, prefer MME) kill.  Suite 487.
 - Session log 2026-09-10, part 5 — karaoke lyric line (item 8):
   geometry.phrase_at (containing phrase else next, bisect), lyric strip
   44 → 68 px, phrase syllables 15 pt, active syllable white bold 20 pt,
   neighbours dim; baseline at the strip top under the notes.  Tests:
   phrase_at containing/next/empty + font constants.  Eyes: real phrase
   screenshot through the window path.
+- Session log 2026-09-10, part 5 — 15.4 deterministic regression (e74ec7a):
+  5 reference tuples (perfect / +30c offset / +12 semitones / +300ms delay /
+  6Hz-60c vibrato), 3 run_offline runs each, bitwise comparison via
+  struct.pack '<dN d' — all identical (15.3 behavioral assertions also
+  embedded: pitch 55-75 for +30c, rhythm<70+pitch≥90 for delay, vibrato
+  detected+stability≥90, transpose accepted). 15.1 closed; 15.2/15.3
+  partial remains.
 - Session log 2026-09-10, part 4 — live perf fix (freeze at ~24 s, O(N²)):
   on_live_frame re-smoothed the whole history per frame (100 Hz × N +
   2400 LiveFrame allocs + full-history repaint each time).  Fixed:

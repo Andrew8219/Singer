@@ -384,7 +384,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Singer — просмотр чарта")
         self.resize(1100, 560)
 
-        self.player = AudioPlayer()
+        _sr, _bs, _lat = _load_audio_params()
+        self.player = AudioPlayer(blocksize=_bs, output_latency=_lat)
         self.chart: Chart | None = None
         self._chart_path: Path | None = None
         self._seeking = False
@@ -842,6 +843,25 @@ class MainWindow(QMainWindow):
 def _mmss(ms: float) -> str:
     seconds = int(ms // 1000)
     return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _load_audio_params() -> tuple[int, int, str | float]:
+    """(sample_rate, blocksize, output_latency) from config."""
+    try:
+        import yaml
+        path = Path(__file__).resolve().parents[2] / "config" / "default.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        audio = data.get("audio") or {}
+        sr = int(audio.get("sample_rate", 48000))
+        bs = int(audio.get("blocksize", 256))
+        lat = audio.get("output_latency", "low")
+        return sr, bs, lat
+    except Exception:
+        return 48000, 256, "low"
+
+
+def _load_output_latency() -> str | float:
+    return _load_audio_params()[2]
 
 
 def _load_display_offset() -> float:

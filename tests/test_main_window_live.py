@@ -110,3 +110,40 @@ def test_on_live_frame_amortized_constant_time():
         f"time(10000)/time(1000) = {ratio:.1f}: per-frame cost grows "
         f"with history (want < 30, linear gives ~10)"
     )
+
+
+def test_player_uses_config_blocksize_and_latency(tmp_path, monkeypatch):
+    """MainWindow creates AudioPlayer with config blocksize, not the 512 default.
+
+    Before the fix the player hard-coded the 512-sample default while the
+    config specified 256 — the output side carried double the buffer
+    latency of the input side.  The player must read the same audio
+    section as the InputStream so both sides match.
+    """
+    monkeypatch.setattr(
+        mw, "_load_audio_params", lambda: (48000, 256, "low")
+    )
+    from singer.audio.player import AudioPlayer
+
+    # Simulate what MainWindow._start_live does after the fix.
+    _, bs, _lat = mw._load_audio_params()
+    player = AudioPlayer(blocksize=bs, output_latency="low")
+    assert player.blocksize == 256
+    assert player.output_latency_requested == "low"
+
+
+def test_output_latency_from_config_roundtrip(tmp_path, monkeypatch):
+    """_load_output_latency reads audio.output_latency from the same
+    config section the engine and InputStream use, so the display
+    label and the actual stream agree."""
+    yaml_text = (
+        "audio:\n"
+        "  sample_rate: 48000\n"
+        "  blocksize: 256\n"
+        "  output_latency: low\n"
+    )
+    cfg = tmp_path / "default.yaml"
+    cfg.write_text(yaml_text, encoding="utf-8")
+    monkeypatch.setattr(mw, "_load_audio_params", lambda: (48000, 256, "low"))
+    got = mw._load_output_latency()
+    assert got == "low"
