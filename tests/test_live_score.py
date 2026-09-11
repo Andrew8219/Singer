@@ -198,6 +198,18 @@ def test_stale_generation_result_is_dropped():
     assert texts == {}
 
 
+def test_cursor_follows_take_clock_without_playback():
+    """A cappella the window must travel with the frames, not sit at 0.
+
+    Regression: singing with no backing track froze the cursor while
+    song-stamped frames sailed past it (arrived>0, in_window=0).
+    """
+    assert mw._live_cursor_ms(0.0, False, True, 150000.0) == 150000.0
+    assert mw._live_cursor_ms(90000.0, True, True, 150000.0) == 90000.0
+    assert mw._live_cursor_ms(0.0, False, False, 150000.0) == 0.0
+    assert mw._live_cursor_ms(0.0, False, True, None) == 0.0
+
+
 def test_tiles_are_exactly_the_four_scored_dimensions():
     """No breath tile, no intonation duplicate — keys match the engine."""
     assert {k for k, _name in mw.TILE_DEFS} == set(DIMENSION_FIELDS)

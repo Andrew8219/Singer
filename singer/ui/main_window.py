@@ -70,6 +70,24 @@ def _ema_value(
     return old + alpha * (new - old)
 
 
+def _live_cursor_ms(
+    player_pos_ms: float,
+    player_playing: bool,
+    live_active: bool,
+    live_now_ms: float | None,
+) -> float:
+    """Song time the cursor (and the roll window) follows.
+
+    With a backing track playing, that is the player position.  Singing
+    a cappella the player never advances, so the cursor follows the take
+    clock instead — otherwise the window freezes near zero while the
+    frames sail past it (``in_window=0`` with a healthy ``arrived``).
+    """
+    if live_active and not player_playing and live_now_ms is not None:
+        return live_now_ms
+    return player_pos_ms
+
+
 def _smooth_live_numbers(
     shown: dict[str, float | None], perf_score, alpha: float
 ) -> dict[str, float | None]:
@@ -1024,14 +1042,24 @@ class MainWindow(QMainWindow):
             self._tile_labels[key].setText(f"{caption}\n{format_score(shown[key])}")
 
     def _tick(self) -> None:
+        live_now_ms: float | None = None
         if self._live_session is not None:
             self._drain_live_queue()
+            if self._live_clock is not None:
+                try:
+                    live_now_ms = float(self._live_clock())
+                except Exception:
+                    live_now_ms = None
             now = time.monotonic()
             if now >= self._live_log_next:
                 self._live_log_next = now + 1.0
                 logger.info(self._live_flow_line())
                 self._update_live_score()
         pos = self.player.position_ms()
+        pos = _live_cursor_ms(
+            pos, self.player.is_playing,
+            self._live_session is not None, live_now_ms,
+        )
         # Draw slightly behind the sound when the driver under-reports latency.
         self.roll.set_position(pos - self.display_offset_ms)
         total = self.player.duration_ms
