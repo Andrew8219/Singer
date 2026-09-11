@@ -29,7 +29,6 @@ from singer.ui.geometry import PianoRollGeometry, ViewConfig
 BACKGROUND = QColor(24, 26, 32)
 GRID_LINE = QColor(40, 44, 54)
 GRID_OCTAVE = QColor(58, 64, 78)
-CURSOR = QColor(240, 84, 84)
 TEXT = QColor(206, 212, 224)
 TEXT_ACTIVE = QColor(255, 255, 255)
 TEXT_DIM = QColor(130, 136, 152)
@@ -52,14 +51,32 @@ COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
 COLOR_YELLOW = QColor(200, 200, 50)   # 20–50 cents
 COLOR_RED = QColor(220, 60, 60)       # ≥ 50 cents
 COLOR_BALL_IDLE = QColor(150, 156, 170)  # no active note: neutral grey
+COLOR_BALL_SILENT = QColor(8, 8, 10)  # no voice: near-black resting ball
 
 # Voice ball (18.1): trail length in frames (~400 ms at the 10 ms hop),
-# silence fade-out time.  The trail is a bounded deque, never the whole
-# trace — the 24-second freeze must not come back through the ball.
+# fall time from the last sung pitch to the bottom, hit boundary.
+# The trail is a bounded deque, never the whole trace — the 24-second
+# freeze must not come back through the ball.
 BALL_TAIL_FRAMES = 40
-BALL_FADE_MS = 200.0
+BALL_FALL_MS = 300.0
+BALL_CORRECT_CENTS = 20.0
 BALL_RADIUS_PX = 8
 BALL_HALO_RADIUS_PX = 15
+BALL_REST_PX = 12  # bottom margin the silent ball rests above
+
+
+def ball_color_for_error(err_cents: float | None) -> tuple[QColor, bool]:
+    """Binary hit colour for the ball: green below the boundary, red at it.
+
+    ``None`` (no active note under the cursor) is neutral grey with no
+    glow.  Deliberately two-valued — the user reads hit/miss, not the
+    line's three-band nuance.
+    """
+    if err_cents is None:
+        return COLOR_BALL_IDLE, False
+    if abs(err_cents) < BALL_CORRECT_CENTS:
+        return COLOR_GREEN, True
+    return COLOR_RED, True
 
 
 class BallState:
@@ -75,10 +92,10 @@ class BallState:
     def __init__(
         self,
         tail_frames: int = BALL_TAIL_FRAMES,
-        fade_ms: float = BALL_FADE_MS,
+        fall_ms: float = BALL_FALL_MS,
     ) -> None:
         self._tail: deque[tuple[float, float]] = deque(maxlen=tail_frames)
-        self._fade_ms = float(fade_ms)
+        self._fall_ms = float(fall_ms)
         self.midi: float | None = None
         self.last_voiced_ms: float | None = None
 
@@ -101,11 +118,16 @@ class BallState:
             self.last_voiced_ms = float(song_time_ms)
             self._tail.append((float(song_time_ms), midi))
 
-    def opacity(self, now_ms: float) -> float:
-        """1.0 while singing, fading to 0.0 over the fade time."""
+    def drop_fraction(self, now_ms: float) -> float:
+        """0.0 while singing, 1.0 once the ball has fallen to the bottom.
+
+        Silence freezes the pitch coordinate; the widget interpolates
+        the drawn position from the last sung height down to the rest
+        line over the fall time.  A ball that never sang rests at 1.0.
+        """
         if self.last_voiced_ms is None:
-            return 0.0
-        return min(1.0, max(0.0, 1.0 - (now_ms - self.last_voiced_ms) / self._fade_ms))
+            return 1.0
+        return min(1.0, max(0.0, (now_ms - self.last_voiced_ms) / self._fall_ms))
 
     def display_midi(self, k_phrase: int) -> float | None:
         """Sung midi corrected into the chart octave for drawing."""
@@ -434,7 +456,7 @@ class PianoRoll(QWidget):
         self._draw_pitch_grid(painter, geo, width, roll_height)
         self._draw_notes(painter, geo, width, roll_height)
         self._draw_live_f0(painter, geo, width, roll_height)
-        self._draw_cursor(painter, width, roll_height)
+        # No cursor line: the ball at the cursor x is the position mark.
         self._draw_ball(painter, geo, width, roll_height)
         self._draw_lyrics(painter, geo, width, roll_height)
         painter.end()
@@ -508,37 +530,40 @@ class PianoRoll(QWidget):
                 painter.setPen(QPen(last[2], int(line_h)))
                 painter.drawPoint(int(last[0]), int(last[1]))
 
-    def _draw_cursor(self, painter, width, height) -> None:
-        x = int(self._geometry.cursor_x(width))
-        painter.setPen(QPen(CURSOR, 2))
-        painter.drawLine(x, 0, x, height)
-
     def _draw_ball(self, painter, geo, width, height) -> None:
-        """Voice ball at the cursor (18.1).
+        """Voice ball at the cursor x (18.1, user-redesigned).
 
-        Vertical from the smoothed sung midi with the same k_phrase as
-        the line colouring; frozen and fading while unvoiced; a bounded
-        comet trail behind it.  Cost is O(trail) — never O(history) —
-        and repaints come only from the 60 Hz timer via set_position.
+        Always visible: on the sung note while singing (green hit, red
+        miss — binary), falling to a black rest at the bottom while
+        silent.  Vertical from the smoothed sung midi with the same
+        k_phrase as the line colouring.  Cost is O(trail) — never
+        O(history) — and repaints come only from the 60 Hz timer via
+        set_position.
         """
+        rest_y = height - BALL_REST_PX
         midi = self._ball.display_midi(self._k_phrase)
+        drop = self._ball.drop_fraction(self._now_ms)
         if midi is None:
-            return
-        opacity = self._ball.opacity(self._now_ms)
-        if opacity <= 0.0:
-            return
-        ball_f0 = 440.0 * (2.0 ** ((self._ball.midi - 69.0) / 12.0))
-        note = geo.active_note(self._now_ms)
-        if note is None:
-            colour, glow = COLOR_BALL_IDLE, False
+            # Never sung: black ball resting at the bottom.
+            y, colour, glow = rest_y, COLOR_BALL_SILENT, False
         else:
-            err = self._error_cents(ball_f0, self._expected_hz_for_note(note.midi))
-            colour, glow = self._color_for_error(err), True
+            top_y = min(geo.midi_to_y(midi, height), rest_y)
+            y = top_y + (rest_y - top_y) * drop
+            if drop >= 1.0:
+                colour, glow = COLOR_BALL_SILENT, False
+            else:
+                ball_f0 = 440.0 * (2.0 ** ((self._ball.midi - 69.0) / 12.0))
+                note = geo.active_note(self._now_ms)
+                if note is None:
+                    colour, glow = COLOR_BALL_IDLE, False
+                else:
+                    err = self._error_cents(
+                        ball_f0, self._expected_hz_for_note(note.midi))
+                    colour, glow = ball_color_for_error(err)
         x = int(geo.cursor_x(width))
-        y = int(geo.midi_to_y(midi, height))
+        y = int(y)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setOpacity(opacity)
         tail = list(self._ball.tail)
         n = max(len(tail), 1)
         for k, (t, m) in enumerate(tail):
@@ -547,7 +572,9 @@ class PianoRoll(QWidget):
                 continue
             ty = int(geo.midi_to_y(float(m) - self._k_phrase, height))
             dot = QColor(colour)
-            dot.setAlpha(int(140 * (k + 1) / n))
+            dot.setAlpha(int(140 * (k + 1) / n * (1.0 - drop)))
+            if dot.alpha() <= 0:
+                continue
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(dot)
             painter.drawEllipse(int(tx) - 2, ty - 2, 4, 4)

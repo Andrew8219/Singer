@@ -10,7 +10,15 @@ from __future__ import annotations
 
 from singer.chart.model import Chart, Note, NoteType, Phrase
 from singer.ui.geometry import PianoRollGeometry
-from singer.ui.pianoroll import BALL_TAIL_FRAMES, BallState
+from singer.ui.pianoroll import (
+    BALL_TAIL_FRAMES,
+    COLOR_BALL_IDLE,
+    COLOR_BALL_SILENT,
+    COLOR_GREEN,
+    COLOR_RED,
+    BallState,
+    ball_color_for_error,
+)
 
 
 def _chart() -> Chart:
@@ -54,27 +62,44 @@ def test_octave_below_needs_k_phrase():
     )
 
 
-def test_silence_freezes_and_fades():
-    """voiced=False changes no coordinate; opacity decays to zero."""
+def test_silence_freezes_pitch_and_falls():
+    """voiced=False changes no coordinate; the drop runs 0 -> 1."""
     ball = BallState()
     ball.update(1500.0, 440.0, True)
     ball.update(1600.0, 0.0, False)
     ball.update(1700.0, 0.0, False)
     assert ball.midi == 69.0
-    assert ball.opacity(1500.0) == 1.0
-    mid = ball.opacity(1600.0)
+    assert ball.drop_fraction(1500.0) == 0.0
+    mid = ball.drop_fraction(1600.0)
     assert 0.0 < mid < 1.0
-    assert ball.opacity(1700.0) == 0.0
-    # First voiced frame back restores full opacity at the new pitch.
-    ball.update(1800.0, 523.25, True)
-    assert ball.opacity(1800.0) == 1.0
+    assert ball.drop_fraction(1900.0) == 1.0
+    # First voiced frame back restores the top at the new pitch.
+    ball.update(2000.0, 523.25, True)
+    assert ball.drop_fraction(2000.0) == 0.0
     assert ball.midi > 69.0
 
 
-def test_fresh_ball_is_invisible():
+def test_fresh_ball_rests_at_the_bottom():
+    """No voice ever: no coordinate, fully dropped (black, bottom)."""
     ball = BallState()
     assert ball.display_midi(0) is None
-    assert ball.opacity(99999.0) == 0.0
+    assert ball.drop_fraction(99999.0) == 1.0
+
+
+def test_hit_color_is_binary():
+    """Green below 20 cents, red at and above, grey without a note."""
+    assert ball_color_for_error(5.0) == (COLOR_GREEN, True)
+    assert ball_color_for_error(-19.9) == (COLOR_GREEN, True)
+    assert ball_color_for_error(20.0) == (COLOR_RED, True)
+    assert ball_color_for_error(60.0) == (COLOR_RED, True)
+    assert ball_color_for_error(None) == (COLOR_BALL_IDLE, False)
+
+
+def test_silent_ball_color_is_near_black():
+    """The resting ball must read as black on the dark background."""
+    assert COLOR_BALL_SILENT.red() < 30
+    assert COLOR_BALL_SILENT.green() < 30
+    assert COLOR_BALL_SILENT.blue() < 30
 
 
 def test_tail_is_bounded_by_frame_count():

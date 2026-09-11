@@ -67,23 +67,30 @@ def main(out_path: str, tmp_dir: str) -> None:
 
         from singer.ui.pianoroll import LYRIC_STRIP_PX
 
-        geo = window.roll.geometry_model
         ball = window.roll._ball
-        print(f"ball midi: {ball.midi:.2f}, opacity: {ball.opacity(2500.0):.2f}")
-        roll_h = window.roll.height() - LYRIC_STRIP_PX
-        bx = int(geo.cursor_x(window.roll.width()))
-        by = int(geo.midi_to_y(ball.display_midi(0), roll_h))
-        print(f"expected ball at ({bx}, {by})")
+        print(f"ball midi: {ball.midi:.2f}, drop: {ball.drop_fraction(2500.0):.2f}")
         img = pixmap.toImage()
-        green = 0
-        for y in range(max(0, by - 20), min(img.height(), by + 20)):
-            for x in range(max(0, bx - 20), min(img.width(), bx + 20)):
+        bx0 = int(window.roll.width() / 3) - 8
+        bx1 = bx0 + 16
+        # The disc (r=8) leaves a tall vertical green run in its column;
+        # the flat line alone leaves only a few pixels.
+        best_run, red_in_column = 0, 0
+        for x in range(bx0, bx1):
+            run = 0
+            for y in range(img.height()):
                 c = img.pixelColor(x, y)
                 if c.green() > 150 and c.red() < 120 and c.blue() < 120:
-                    green += 1
-        print(f"green-ish pixels near ball: {green}")
-        if green == 0:
-            raise SystemExit("ball not visible at the expected position")
+                    run += 1
+                    best_run = max(best_run, run)
+                else:
+                    run = 0
+                if c.red() > 150 and c.green() < 120 and c.blue() < 120:
+                    red_in_column += 1
+        print(f"ball column: longest green run={best_run}, red px={red_in_column}")
+        if best_run < 12:
+            raise SystemExit("ball disc not visible at the cursor column")
+        if red_in_column > 50:
+            raise SystemExit("red cursor line still painted")
 
 
 if __name__ == "__main__":
