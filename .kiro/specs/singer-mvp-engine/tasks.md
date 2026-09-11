@@ -620,6 +620,17 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 7 — 18.3 live score + tiles:
+  LiveSession.live_score(now) runs _run_scoring_pipeline (extracted from
+  _score_raw_frames, behavior-neutral) with skip_open_after_ms: same
+  gate/corrector/transpose/align/score/aggregate, open notes absent.
+  Tail peek keeps end-equality bitwise (read-only backend call, same grid,
+  time-filtered; stop() still sees every window once).  Recompute fires
+  only when closed_count grows (1 Hz slot).  Panels: score label + 4 tiles
+  reading PerformanceScore.dimension_means (new field, same weights),
+  EMA tau 0.5 s.  60 s take: live_score ~200 ms.  Mutations (open notes
+  in, frozen EMA) kill.  Evidence: docs/live_panels.png (99.5 mid-take).
+  Suite: 507 passed.
 - Session log 2026-09-11, part 6 — output latency (item 9):
   392 ms in the status bar came from the host API, not the latency hint:
   PortAudio defaults to MME on Windows (hundreds of ms whatever

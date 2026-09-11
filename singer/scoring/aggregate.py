@@ -77,6 +77,11 @@ class PerformanceScore:
     n_notes_scored: int = 0
     """Notes with a non-None final_score."""
 
+    dimension_means: dict[str, float | None] = field(default_factory=dict)
+    """Weighted mean per scored dimension (``pitch``/``rhythm``/
+    ``duration``/``stability``), same weights as the total.  The 18.3
+    live tiles read this field — never a parallel computation."""
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -96,6 +101,45 @@ def _weighted_mean(values: list[float], weights: list[float]) -> float | None:
     if total <= 0:
         return None
     return sum(v * w for v, w in zip(values, weights)) / total
+
+
+#: Dimension fields every live tile reads.  Exactly these four — the
+#: engine scores no others, so the UI must show no others either
+#: (no "breath", no duplicate "intonation").
+DIMENSION_FIELDS = ("pitch", "rhythm", "duration", "stability")
+
+
+def dimension_means(
+    phrase_note_scores: list[list[NoteScore]],
+    phrase_notes: list[list[Note]],
+    *,
+    golden_weight: float = 2.0,
+) -> dict[str, float | None]:
+    """Weighted mean per scored dimension, same weights as aggregation.
+
+    Note weight = ``duration_ms × type_weight``; notes whose dimension is
+    ``None`` (rap pitch, short-note stability, missed notes) are excluded,
+    never zero-filled — the same renormalisation as :func:`aggregate`.
+    The live tiles read these values, so the panels can never show a
+    dimension the scorer did not compute.
+    """
+    out: dict[str, float | None] = {}
+    for dim in DIMENSION_FIELDS:
+        values: list[float] = []
+        weights: list[float] = []
+        for note_scores, notes in zip(phrase_note_scores, phrase_notes):
+            for ns, note in zip(note_scores, notes):
+                if not note.is_scored:
+                    continue
+                value = getattr(ns, f"{dim}_score")
+                if value is None:
+                    continue
+                values.append(value)
+                weights.append(
+                    (note.end_ms - note.start_ms) * _type_weight(note, golden_weight)
+                )
+        out[dim] = _weighted_mean(values, weights)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +275,9 @@ def aggregate_performance(
         mean_signed_error=mean_err,
         n_notes_total=n_total,
         n_notes_scored=n_scored,
+        dimension_means=dimension_means(
+            phrase_note_scores, phrase_notes, golden_weight=golden_weight
+        ),
     )
 
 

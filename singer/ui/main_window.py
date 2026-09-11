@@ -11,6 +11,7 @@ Purpose of this screen is twofold:
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import time
 from pathlib import Path
@@ -40,6 +41,48 @@ from singer.ui.smoothing import MedianFilter5
 logger = logging.getLogger(__name__)
 
 REFRESH_HZ = 60
+
+# ---- live score panels (18.3) ------------------------------------------
+#: (dimension key, tile caption).  Exactly the four dimensions the engine
+#: scores — no "breath", no duplicate "intonation".  Captions follow the
+#: mock's wording; each tile reads its key from
+#: ``PerformanceScore.dimension_means``.
+TILE_DEFS: tuple[tuple[str, str], ...] = (
+    ("pitch", "Попадание в ноту"),
+    ("stability", "Стабильность"),
+    ("rhythm", "Темп"),
+    ("duration", "Длительность"),
+)
+
+#: EMA time constant for the live number, in seconds.
+LIVE_SCORE_TAU_S = 0.5
+
+
+def _ema_value(
+    old: float | None, new: float | None, alpha: float
+) -> float | None:
+    """One exponential-smoothing step that survives missing values."""
+    if new is None:
+        return old
+    if old is None:
+        return new
+    return old + alpha * (new - old)
+
+
+def _smooth_live_numbers(
+    shown: dict[str, float | None], perf_score, alpha: float
+) -> dict[str, float | None]:
+    """Fold a fresh live score into the displayed numbers (Qt-free).
+
+    ``perf_score`` is a ``PerformanceScore``; only its ``score`` and
+    ``dimension_means`` fields are read.
+    """
+    out = dict(shown)
+    out["total"] = _ema_value(shown.get("total"), perf_score.score, alpha)
+    dims = perf_score.dimension_means or {}
+    for key, _caption in TILE_DEFS:
+        out[key] = _ema_value(shown.get(key), dims.get(key), alpha)
+    return out
 
 
 def _project_root() -> Path:
@@ -414,6 +457,13 @@ class MainWindow(QMainWindow):
         # "frames rejected / off-window / no segments".
         self._live_stats = {"frames": 0, "voiced": 0}
         self._live_log_next = 0.0
+        # Live score display (18.3): EMA-smoothed total + four tiles.
+        self._live_clock = None
+        self._live_last_closed = -1
+        self._live_score_shown: dict[str, float | None] = {
+            "total": None, "pitch": None, "stability": None,
+            "rhythm": None, "duration": None,
+        }
 
         # Results screen
         self._results_screen: ResultsScreen | None = None
@@ -457,10 +507,28 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.time_label)
         controls.addWidget(self.offset_label)
 
+        self.score_label = QLabel("– / 100")
+        self.score_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.score_label.setStyleSheet("font-size: 22pt; font-weight: bold;")
+        score_row = QHBoxLayout()
+        score_row.addStretch(1)
+        score_row.addWidget(self.score_label)
+        score_row.addStretch(1)
+
+        self._tile_labels: dict[str, QLabel] = {}
+        tiles_row = QHBoxLayout()
+        for _key, caption in TILE_DEFS:
+            lab = QLabel(f"{caption}\n–")
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tiles_row.addWidget(lab, 1)
+            self._tile_labels[_key] = lab
+
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 8)
+        layout.addLayout(score_row)
         layout.addWidget(self.roll, 1)
         layout.addLayout(controls)
+        layout.addLayout(tiles_row)
         layout.addWidget(self.status)
 
         central = QWidget()
@@ -718,6 +786,13 @@ class MainWindow(QMainWindow):
         self._median_filter.reset()
         self._live_stats = {"frames": 0, "voiced": 0}
         self._live_log_next = time.monotonic()
+        self._live_clock = get_position_ms
+        self._live_last_closed = -1
+        self._live_score_shown = {
+            "total": None, "pitch": None, "stability": None,
+            "rhythm": None, "duration": None,
+        }
+        self._reset_live_panels()
         self.roll.set_live_data([], 0)
         while not self._live_queue.empty():
             try:
@@ -859,6 +934,44 @@ class MainWindow(QMainWindow):
             f"in_window={in_window} segments={segments}"
         )
 
+    def _reset_live_panels(self) -> None:
+        """Panels back to dashes at take start."""
+        self.score_label.setText("– / 100")
+        for (key, caption) in TILE_DEFS:
+            self._tile_labels[key].setText(f"{caption}\n–")
+
+    def _update_live_score(self) -> None:
+        """Recompute the live score (1 Hz) and fold it into the panels.
+
+        The number comes from ``LiveSession.live_score`` — the final
+        pipeline over closed notes, smoothed here with a ~0.5 s EMA so
+        it does not jump.  Nothing is scored twice and nothing is
+        approximated: unfinished notes simply wait for their close.
+        The full re-run fires only when a new note closed (same rule as
+        scoring) — between closes the closed set is identical, so
+        re-running would burn O(frames) for the same numbers.
+        """
+        session = self._live_session
+        if session is None or self._live_clock is None:
+            return
+        try:
+            now_song_ms = float(self._live_clock())
+        except Exception:
+            return
+        closed = session.closed_count(now_song_ms)
+        if closed == self._live_last_closed:
+            return
+        self._live_last_closed = closed
+        perf = session.live_score(now_song_ms)
+        alpha = 1.0 - math.exp(-1.0 / LIVE_SCORE_TAU_S)
+        self._live_score_shown = _smooth_live_numbers(
+            self._live_score_shown, perf, alpha
+        )
+        shown = self._live_score_shown
+        self.score_label.setText(f"{format_score(shown['total'])} / 100")
+        for key, caption in TILE_DEFS:
+            self._tile_labels[key].setText(f"{caption}\n{format_score(shown[key])}")
+
     def _tick(self) -> None:
         if self._live_session is not None:
             self._drain_live_queue()
@@ -866,6 +979,7 @@ class MainWindow(QMainWindow):
             if now >= self._live_log_next:
                 self._live_log_next = now + 1.0
                 logger.info(self._live_flow_line())
+                self._update_live_score()
         pos = self.player.position_ms()
         # Draw slightly behind the sound when the driver under-reports latency.
         self.roll.set_position(pos - self.display_offset_ms)

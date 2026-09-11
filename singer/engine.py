@@ -306,6 +306,67 @@ class LiveSession:
             keep_audio=self._keep_audio,
         )
 
+    def live_score(self, now_ms: float) -> PerformanceScore:
+        """Score collected frames for notes whose window closed by now.
+
+        Runs the SAME pipeline as :meth:`stop` (fresh gate, corrector,
+        transpose, align, score, aggregate) over a snapshot of the frames
+        collected so far, skipping notes with
+        ``note.end_ms + tol_post > now_ms``.  Nothing is persisted, and the
+        session state is untouched: the unflushed superblock tail is
+        pitched as a read-only peek (same chunk grid :meth:`stop` will
+        use, filtered to frames newer than the collected ones), so a later
+        :meth:`stop` still sees every window exactly once.  Once the last
+        window closes, the inputs match the final run and the result is
+        bitwise identical to :meth:`stop` — that is the whole live number,
+        no parallel formula.  Mid-take values may still move as phrase
+        context grows; the UI smooths the display number.
+        """
+        with self._lock:
+            if self._stopped:
+                raise RuntimeError("LiveSession.live_score() after stop()")
+            raw = list(self._raw)
+            tail = self._peek_tail_frames()
+            if tail:
+                latest = max(
+                    (f.song_time_ms for f in raw), default=float("-inf")
+                )
+                raw = raw + [f for f in tail if f.song_time_ms > latest]
+        perf_score, _note_rows, _working = self._engine._run_scoring_pipeline(
+            self._chart, raw, self._backend, skip_open_after_ms=float(now_ms)
+        )
+        return perf_score
+
+    def closed_count(self, now_ms: float) -> int:
+        """Notes whose window closed by ``now_ms`` (same rule as scoring).
+
+        The UI uses this as a cheap recompute trigger: the live score can
+        only gain notes when this grows, so a full pipeline re-run between
+        note closes would burn O(frames) for an identical closed set.
+        """
+        tol_post = float(self._engine._config["window"]["tol_post_ms"])
+        now = float(now_ms)
+        return sum(
+            1
+            for phrase in self._chart.phrases
+            for note in phrase.notes
+            if note.end_ms + tol_post <= now
+        )
+
+    def _peek_tail_frames(self) -> list[PitchFrame]:
+        """Pitch the unflushed buffer without consuming it (lock held).
+
+        Backends are deterministic functions of their input (yin is
+        documented memoryless), so peeking the same samples :meth:`stop`
+        will later flush yields bitwise-identical frames — and the later
+        flush drops them as overlap duplicates by exact timestamp.
+        """
+        frame_len = int(getattr(self._backend, "frame_length", 1024) or 1024)
+        if self._base_ms is None or self._buf.size < frame_len:
+            return []
+        t0 = self._base_ms + self._consumed_samples * 1000.0 / self._sample_rate
+        return self._backend.process_block(self._buf.copy(), t0)
+
 
 def _make_backend(config: dict) -> PitchBackend:
     """Instantiate the pitch backend from config keys.
@@ -388,25 +449,31 @@ class PerformanceEngine:
             db_path=db_path, trace_dir=trace_dir, keep_audio=keep_audio,
         )
 
-    def _score_raw_frames(
+    def _run_scoring_pipeline(
         self,
         chart: Chart,
         raw_frames: list[PitchFrame],
         backend: PitchBackend,
-        audio: np.ndarray,
-        started_at: str,
         *,
-        db_path: Path | str | None = None,
-        trace_dir: Path | str | None = None,
-        keep_audio: bool | None = None,
-    ) -> PerformanceResult:
-        """Score backend pitch frames (shared by offline and live paths).
+        skip_open_after_ms: float | None = None,
+    ) -> tuple[
+        PerformanceScore,
+        list[tuple[int, NoteAlignment, NoteScore]],
+        list[PitchFrame],
+    ]:
+        """Phases 1-6 over backend pitch frames (18.3 live score reuses this).
 
-        Offline calls this with whole-signal frames; live calls it at stop
-        with the frames collected block-by-block.  A FRESH VoicingGate runs
-        here in both cases, so display-time gating (live prefixes) never
-        leaks into scores.  ``started_at`` is the take start captured by
-        the caller (run_offline / start_live), not the scoring time.
+        The exact code that scores a finished take, parameterized by which
+        notes may enter it.  ``skip_open_after_ms=None`` scores every note
+        (offline, live stop).  A timestamp scores only notes whose window
+        has closed (``note.end_ms + tol_post``): a note still being sung
+        has no defined occupancy or duration, so it waits instead of
+        entering half-scored.  There is no second scoring formula — the
+        live number is this pipeline on a prefix of the frames, and once
+        the last window closes the inputs match the final run bitwise.
+
+        Returns ``(perf_score, note_rows, working_frames)`` — the trace
+        persists the gated, corrected, sorted working frames.
         """
         cfg = self._config
         # -- 3. VoicingGate (phase #1) -------------------------------------
@@ -495,6 +562,13 @@ class PerformanceEngine:
 
             for alignment in note_alignments:
                 note = alignment.note
+                if (
+                    skip_open_after_ms is not None
+                    and note.end_ms + tol_post > skip_open_after_ms
+                ):
+                    # Live preview: this window is still open, so the
+                    # occupancy and duration it would report are undefined.
+                    continue
                 phrase_notes.append(note)
                 ns = score_note(
                     alignment,
@@ -524,6 +598,32 @@ class PerformanceEngine:
             all_note_scores,
             all_notes,
             golden_weight=float(scoring_cfg["golden_weight"]),
+        )
+        return perf_score, note_rows, working_frames
+
+    def _score_raw_frames(
+        self,
+        chart: Chart,
+        raw_frames: list[PitchFrame],
+        backend: PitchBackend,
+        audio: np.ndarray,
+        started_at: str,
+        *,
+        db_path: Path | str | None = None,
+        trace_dir: Path | str | None = None,
+        keep_audio: bool | None = None,
+    ) -> PerformanceResult:
+        """Score backend pitch frames (shared by offline and live paths).
+
+        Offline calls this with whole-signal frames; live calls it at stop
+        with the frames collected block-by-block.  A FRESH VoicingGate runs
+        here in both cases, so display-time gating (live prefixes) never
+        leaks into scores.  ``started_at`` is the take start captured by
+        the caller (run_offline / start_live), not the scoring time.
+        """
+        cfg = self._config
+        perf_score, note_rows, working_frames = self._run_scoring_pipeline(
+            chart, raw_frames, backend
         )
 
         # -- 8. Persist: trace + optional WAV + DB take (commit 15.1.3) ----
