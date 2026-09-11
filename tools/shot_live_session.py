@@ -47,7 +47,7 @@ def main(out_path: str, tmp_dir: str) -> None:
         blocks = _blocks_from_wav(wav)
         session = engine.start_live(
             chart,
-            on_frame=lambda t, f, v: window._live_queue.put((t, f, v)),
+            on_frame=lambda t, f, v, k: window._live_queue.put((t, f, v, k)),
             stream_factory=lambda cb: FakeStream(blocks, cb),
             db_path=tmp / "takes.db",
             trace_dir=tmp / "traces",

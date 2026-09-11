@@ -39,7 +39,7 @@ def main(out_path: str, tmp_dir: str) -> None:
         engine = PerformanceEngine(ConfigStore())
         session = engine.start_live(
             chart,
-            on_frame=lambda t, f, v: window._live_queue.put((t, f, v)),
+            on_frame=lambda t, f, v, k: window._live_queue.put((t, f, v, k)),
             stream_factory=lambda cb: FakeStream(_blocks_from_wav(wav), cb),
             db_path=tmp / "takes.db",
             trace_dir=tmp / "traces",
@@ -52,6 +52,15 @@ def main(out_path: str, tmp_dir: str) -> None:
         window._live_session = session
         window._live_clock = lambda: 2300.0  # noqa: E731
         window.timer.stop()
+        window._update_live_score()
+        # The recompute runs on a worker thread (freeze fix): wait for
+        # it, then let a second update drain the inbox into the panels.
+        import time as _time
+
+        for _ in range(200):
+            if not window._live_score_busy and not window._live_score_inbox.empty():
+                break
+            _time.sleep(0.05)
         window._update_live_score()
         session.stop()
         window._live_session = None

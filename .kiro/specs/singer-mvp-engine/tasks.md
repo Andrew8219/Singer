@@ -620,6 +620,19 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 13 — task 19 live k_phrase:
+  LiveSession tracks phrases with the same PhraseOctaveNormalizer the
+  scorer uses (single factory _make_phrase_normalizer, chart order, so
+  the hysteresis chain matches): each frame finalizes past phrases at
+  their window end, commits k (empty buffer carries), buffers into the
+  current window, forwards 4-arg on_frame.  Displayed k lags one phrase
+  by information theory (documented in start_live, old paragraph
+  replaced).  Ripple: main_window queue/drain, 2 test lambdas, 4 tool
+  scripts.  Tests in test_live.py: lag sets {0}/{0}/{-12}, offline
+  [0, None, -12, -12] incl. silent transparency, P4 shows committed k.
+  Mutations: severed commits kill both; </> and tol_post-drop are
+  vacuous here (float-exact boundary, silent tails) — reported, not
+  hidden.  Suite: 529 passed.
 - Session log 2026-09-11, part 12 — 18.4 results screen:
   First tab: big total, 4 dims (shared TILE_DEFS, moved to results.py),
   bias, counts.  Second tab: phrase table (recorded k, rejected flag) +

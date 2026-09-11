@@ -35,7 +35,7 @@ def _live_session(tmp_path):
     engine = PerformanceEngine(ConfigStore())
     session = engine.start_live(
         chart,
-        on_frame=lambda _t, _f, _v: None,
+        on_frame=lambda _t, _f, _v, _k: None,
         stream_factory=lambda cb: FakeStream(_blocks_from_wav(wav), cb),
         db_path=tmp_path / "takes.db",
         trace_dir=tmp_path / "traces",

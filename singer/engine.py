@@ -190,11 +190,11 @@ class LiveSession:
         chart: Chart,
         backend: PitchBackend,
         display_gate: VoicingGate,
-        on_frame: Callable[[float, float, bool], None],
+        on_frame: Callable[[float, float, bool, int], None],
         started_at: str,
-        db_path: Path | str | None,
-        trace_dir: Path | str | None,
-        keep_audio: bool | None,
+        db_path: Path | str | None = None,
+        trace_dir: Path | str | None = None,
+        keep_audio: bool | None = None,
     ) -> None:
         self._engine = engine
         self._chart = chart
@@ -210,6 +210,18 @@ class LiveSession:
         self._audio_parts: list[np.ndarray] = []
         self._stream: Any | None = None
         self._stopped = False
+        # --- live k tracker (task 19): the same normalizer scoring uses,
+        # fed phrase by phrase as frames arrive.  Phrases iterate in chart
+        # order — the same order run_offline scores — so the hysteresis
+        # chain matches the final pass exactly.
+        self._phrase_normalizer = _make_phrase_normalizer(engine._config)
+        self._phrase_normalizer.reset()
+        self._tol_pre_ms = float(engine._config["window"]["tol_pre_ms"])
+        self._tol_post_ms = float(engine._config["window"]["tol_post_ms"])
+        self._phrases = list(chart.phrases)
+        self._phrase_idx = 0
+        self._phrase_buffer: list[PitchFrame] = []
+        self._live_k = 0
         # --- superblock accumulator (real input blocks are ~5 ms, far below
         # a pitch window) ---
         hop = int(getattr(backend, "hop_size", 160) or 160)
@@ -286,7 +298,44 @@ class LiveSession:
         if kept:
             self._display_gate(kept)
             for f in kept:
-                self._on_frame(f.song_time_ms, f.f0_hz, bool(f.voiced))
+                self._advance_phrase(f.song_time_ms)
+                self._buffer_phrase_frame(f)
+                self._on_frame(
+                    f.song_time_ms, f.f0_hz, bool(f.voiced), self._live_k)
+
+    def _advance_phrase(self, t_ms: float) -> None:
+        """Finalize phrases whose window the stream has left behind.
+
+        A phrase's k commits the moment a frame arrives past its window
+        (end + tol_post): frames are time-ordered, so no later frame can
+        belong to it anymore, and its buffer already holds the window's
+        frames (raw f0 — isolated brief slips don't move a phrase median,
+        so this agrees with the offline pass built on corrected f0).
+        An empty buffer (silence / rest line) leaves the carried k
+        unchanged — empty phrases are transparent to hysteresis, same as
+        offline.  Several phrases may finalize on one frame
+        (skipped/instrumental stretch).
+        """
+        while self._phrase_idx < len(self._phrases):
+            phrase = self._phrases[self._phrase_idx]
+            if t_ms <= phrase.end_ms + self._tol_post_ms:
+                break
+            result = self._phrase_normalizer.process_phrase(
+                phrase, self._phrase_buffer)
+            if result.k_semitones is not None:
+                self._live_k = int(result.k_semitones)
+            self._phrase_idx += 1
+            self._phrase_buffer = []
+
+    def _buffer_phrase_frame(self, frame: PitchFrame) -> None:
+        """Collect a frame into the current phrase's window, if inside."""
+        if self._phrase_idx >= len(self._phrases):
+            return
+        phrase = self._phrases[self._phrase_idx]
+        if (phrase.start_ms - self._tol_pre_ms
+                <= frame.song_time_ms
+                <= phrase.end_ms + self._tol_post_ms):
+            self._phrase_buffer.append(frame)
 
     def stop(self) -> PerformanceResult:
         """Stop capture, score the collected frames, persist, return result."""
@@ -382,6 +431,21 @@ class LiveSession:
             return []
         t0 = self._base_ms + self._consumed_samples * 1000.0 / self._sample_rate
         return self._backend.process_block(self._buf.copy(), t0)
+
+
+def _make_phrase_normalizer(config: dict) -> PhraseOctaveNormalizer:
+    """One construction site for the octave normalizer (task 19).
+
+    Offline scoring and the live k tracker must instantiate the exact
+    same object from the exact same config keys — a second hardcoded
+    copy would silently diverge the display octave from the scored one.
+    """
+    return PhraseOctaveNormalizer(
+        hysteresis_semitones=float(config["transpose"]["hysteresis_semitones"]),
+        accept_max_semitones=float(config["transpose"]["accept_max_semitones"]),
+        tol_pre_ms=float(config["window"]["tol_pre_ms"]),
+        tol_post_ms=float(config["window"]["tol_post_ms"]),
+    )
 
 
 def _make_backend(config: dict) -> PitchBackend:
@@ -514,12 +578,7 @@ class PerformanceEngine:
         # -- 5. PhraseOctaveNormalizer (phase #3) --------------------------
         tol_pre = float(cfg["window"]["tol_pre_ms"])
         tol_post = float(cfg["window"]["tol_post_ms"])
-        normalizer = PhraseOctaveNormalizer(
-            hysteresis_semitones=float(cfg["transpose"]["hysteresis_semitones"]),
-            accept_max_semitones=float(cfg["transpose"]["accept_max_semitones"]),
-            tol_pre_ms=tol_pre,
-            tol_post_ms=tol_post,
-        )
+        normalizer = _make_phrase_normalizer(cfg)
         normalizer.reset()
 
         # -- 6. NoteAligner (phase #4) -------------------------------------
@@ -763,7 +822,7 @@ class PerformanceEngine:
         self,
         chart: Chart,
         *,
-        on_frame: Callable[[float, float, bool], None] | None = None,
+        on_frame: Callable[[float, float, bool, int], None] | None = None,
         get_position_ms: Callable[[], float] | None = None,
         audio_config: Any | None = None,
         input_latency_ms: float = 0.0,
@@ -776,9 +835,10 @@ class PerformanceEngine:
 
         Each captured 16 kHz block is pitched in the input worker thread;
         frames are collected for the final score AND forwarded to
-        ``on_frame(song_time_ms, f0_hz, voiced)`` for the live line.
-        ``session.stop()`` scores the collected frames through the same
-        phases as :meth:`run_offline`, persists, and returns the result.
+        ``on_frame(song_time_ms, f0_hz, voiced, k_phrase)`` for the live
+        line.  ``session.stop()`` scores the collected frames through the
+        same phases as :meth:`run_offline`, persists, and returns the
+        result.
 
         Args:
             on_frame: UI sink (e.g. ``MainWindow.on_live_frame``).  Called
@@ -795,12 +855,16 @@ class PerformanceEngine:
                 production passes None for a real InputStream (needs
                 sounddevice hardware — raises without it).
 
-        Display/scoring asymmetry (documented, not a defect): the live line
-        shows gate-filtered RAW f0 with ``k_phrase=0`` (the UI holds one
-        global k; per-phrase k exists only after the phrase ends).  Scores
-        use the full octave-corrected pipeline.  An octave-down singer may
-        see red live and still score high — the results screen (per-phrase
-        k) is the source of truth.
+        Live k tracking (task 19): each frame carries the octave offset
+        committed by the last fully-finished phrase, computed by the same
+        ``PhraseOctaveNormalizer`` scoring uses — not a parallel formula.
+        A phrase's own k commits only after its window closes (the
+        normalizer needs the whole phrase, exactly like the offline pass),
+        so the displayed k lags the sung phrase by one: the first phrase
+        shows the initial 0, every later phrase shows its predecessor's
+        committed k, and a singer holding one octave choice sees the
+        correct coloring from the second phrase on for the whole take.
+        Scores still use the full pipeline at :meth:`stop`.
         """
         cfg = self._config
         started_at = _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -811,7 +875,7 @@ class PerformanceEngine:
             chart=chart,
             backend=backend,
             display_gate=VoicingGate(cfg, hop_ms=backend.hop_ms),
-            on_frame=on_frame or (lambda _t, _f, _v: None),
+            on_frame=on_frame or (lambda _t, _f, _v, _k: None),
             started_at=started_at,
             db_path=db_path,
             trace_dir=trace_dir,

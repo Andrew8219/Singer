@@ -848,7 +848,7 @@ class MainWindow(QMainWindow):
         try:
             self._live_session = engine.start_live(
                 self.chart,
-                on_frame=lambda t, f, v: self._live_queue.put((t, f, v)),
+                on_frame=lambda t, f, v, k: self._live_queue.put((t, f, v, k)),
                 get_position_ms=get_position_ms,
                 input_latency_ms=float(latency) if latency is not None else 0.0,
             )
@@ -898,10 +898,10 @@ class MainWindow(QMainWindow):
         """Перенести кадры из worker-потока в GUI-поток (вызывается из _tick)."""
         for _ in range(600):
             try:
-                t, f, v = self._live_queue.get_nowait()
+                t, f, v, k = self._live_queue.get_nowait()
             except queue.Empty:
                 break
-            self.on_live_frame(float(t), float(f), bool(v))
+            self.on_live_frame(float(t), float(f), bool(v), int(k))
 
     # ---- live audio ----------------------------------------------------
 

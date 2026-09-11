@@ -58,7 +58,7 @@ def _run(label: str, window: MainWindow, chart, wav: Path, tmp: Path) -> None:
     engine = PerformanceEngine(ConfigStore())
     session = engine.start_live(
         chart,
-        on_frame=lambda t, f, v: window._live_queue.put((t, f, v)),
+        on_frame=lambda t, f, v, k: window._live_queue.put((t, f, v, k)),
         stream_factory=lambda cb: ManualStream(cb),
         db_path=tmp / "takes.db",
         trace_dir=tmp / "traces",

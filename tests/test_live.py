@@ -75,10 +75,10 @@ def _start_live_session(tmp_path: Path, *, keep_audio: bool = False):
     chart, wav = singer.render(tmp_path, stem="live")
     blocks = _blocks_from_wav(wav)
     engine = PerformanceEngine(ConfigStore())
-    sink: list[tuple[float, float, bool]] = []
+    sink: list[tuple[float, float, bool, int]] = []
     session = engine.start_live(
         chart,
-        on_frame=lambda t, f, v: sink.append((t, f, v)),
+        on_frame=lambda t, f, v, k: sink.append((t, f, v, k)),
         stream_factory=lambda cb: FakeStream(blocks, cb),
         db_path=tmp_path / "takes.db",
         trace_dir=tmp_path / "traces",
@@ -95,9 +95,10 @@ def test_live_streams_frames_then_scores_on_stop(tmp_path):
     _singer, chart, _wav, sink, session = _start_live_session(tmp_path)
     assert session._stream.started
     assert len(sink) > 10, "no live frames reached the sink"
-    times = [t for t, _f, _v in sink]
+    times = [t for t, _f, _v, _k in sink]
     assert all(b > a for a, b in zip(times, times[1:])), "sink times not increasing"
-    assert all(isinstance(v, bool) for _t, _f, v in sink), "voiced flag not bool"
+    assert all(isinstance(v, bool) for _t, _f, v, _k in sink), "voiced flag not bool"
+    assert all(isinstance(k, int) for _t, _f, _v, k in sink), "k_phrase not int"
 
     result = session.stop()
     assert session._stream.stopped
@@ -141,7 +142,7 @@ def test_live_frames_land_in_display_trace(tmp_path):
     engine = PerformanceEngine(ConfigStore())
     session = engine.start_live(
         chart,
-        on_frame=lambda t, f, v: trace.append(t, f, v),
+        on_frame=lambda t, f, v, k: trace.append(t, f, v),
         stream_factory=lambda cb: FakeStream(blocks, cb),
         db_path=tmp_path / "takes.db",
         trace_dir=tmp_path / "traces",
@@ -154,6 +155,117 @@ def test_live_frames_land_in_display_trace(tmp_path):
     assert len(t) > 0, "visible window empty although frames were delivered"
     ranges = segment_live_arrays(t, f, v, hop_ms=10.0, gap_hops=3)
     assert len(ranges) >= 1, "no drawable voiced segment in the window"
+
+
+def _k_chart():
+    """Four one-note phrases; P2 is a silent rest line.
+
+    P1 500-1100 (midi 69), P2 1500-1900 (midi 69, silence),
+    P3 2300-2900 (midi 69), P4 3300-3900 (midi 69).  Windows close at
+    note end + 150 ms tol_post.
+    """
+    from singer.chart.model import Chart, Note, NoteType, Phrase
+
+    def note(start_ms, midi=69):
+        return Note(
+            type=NoteType.NORMAL, start_beat=0, length_beats=1,
+            pitch=midi - 60, text="la", start_ms=start_ms,
+            end_ms=start_ms + 600.0, midi=midi,
+            is_scored=True, is_pitched=True, weight=600.0,
+        )
+
+    phrases = []
+    for start in (500.0, 1500.0, 2300.0, 3300.0):
+        notes = [note(start)]
+        phrases.append(Phrase(notes=notes, start_ms=start, end_ms=start + 600.0))
+    return Chart(title="K", artist="T", bpm=120.0, gap_ms=0.0,
+                 audio_file="k.wav", phrases=phrases)
+
+
+def _k_wav(tmp_path):
+    """440 Hz over P1, silence over P2, 220 Hz over P3+P4 (10 ms-exact)."""
+    import numpy as np
+    import soundfile as sf
+
+    sr = 16000
+    n = int(4.2 * sr)
+    audio = np.zeros(n, dtype=np.float32)
+
+    def tone(f0, start_ms, end_ms):
+        i0, i1 = int(start_ms * sr / 1000), int(end_ms * sr / 1000)
+        t = np.arange(i1 - i0, dtype=np.float64) / sr
+        audio[i0:i1] = (0.5 * np.sin(2.0 * np.pi * f0 * t)).astype(np.float32)
+
+    tone(440.0, 500.0, 1100.0)
+    tone(220.0, 2300.0, 2900.0)
+    tone(220.0, 3300.0, 3900.0)
+    path = tmp_path / "k.wav"
+    sf.write(str(path), audio, sr, subtype="FLOAT")
+    return path
+
+
+def _start_k_session(tmp_path):
+    chart = _k_chart()
+    wav = _k_wav(tmp_path)
+    engine = PerformanceEngine(ConfigStore())
+    sink: list[tuple[float, float, bool, int]] = []
+    session = engine.start_live(
+        chart,
+        on_frame=lambda t, f, v, k: sink.append((t, f, v, k)),
+        stream_factory=lambda cb: FakeStream(_blocks_from_wav(wav), cb),
+        db_path=tmp_path / "takes.db",
+        trace_dir=tmp_path / "traces",
+        keep_audio=False,
+    )
+    return session, sink
+
+
+def test_live_k_tracks_phrases_with_one_phrase_lag(tmp_path):
+    """Committed k rides the sink; the sung phrase shows its predecessor.
+
+    P1 (own octave) shows the initial 0 throughout.  P2 is silent, so it
+    carries 0 through.  P3 (octave down) still shows 0 — its own -12
+    commits only at its window close.  P4 shows -12 for every frame.
+    """
+    session, sink = _start_k_session(tmp_path)
+    assert len(sink) > 100
+
+    def ks_in(lo_ms, hi_ms):
+        return {k for t, _f, _v, k in sink if lo_ms < t <= hi_ms}
+
+    assert ks_in(0.0, 1250.0) == {0}
+    assert ks_in(1250.0, 3050.0) == {0}
+    assert ks_in(3050.0, 100000.0) == {-12}
+    session.stop()
+
+
+def test_live_k_converges_to_offline_normalizer(tmp_path):
+    """Live commits equal the offline normalizer run over the same frames.
+
+    Same constructor, same phrase order, same frames: per-phrase k must
+    match, including the transparent (None) silent phrase.  This is the
+    proof the live k is not a parallel approximation.
+    """
+    from singer.engine import _make_phrase_normalizer
+
+    session, sink = _start_k_session(tmp_path)
+    session.stop()
+    cfg = ConfigStore().default
+    normalizer = _make_phrase_normalizer(cfg)
+    normalizer.reset()
+    # Phrase windows, same bounds the session uses (tol from config).
+    tol_pre = float(cfg["window"]["tol_pre_ms"])
+    tol_post = float(cfg["window"]["tol_post_ms"])
+    offline_ks = []
+    for phrase in session._chart.phrases:
+        window = [f for f in session._raw
+                  if phrase.start_ms - tol_pre <= f.song_time_ms
+                  <= phrase.end_ms + tol_post]
+        offline_ks.append(normalizer.process_phrase(phrase, window).k_semitones)
+    assert offline_ks == [0, None, -12, -12]
+    # P4 frames display P3's committed k — the convergence, live.
+    p4 = [k for t, _f, _v, k in sink if 3150.0 < t <= 4050.0]
+    assert p4 and all(k == offline_ks[2] for k in p4)
 
 
 def test_live_double_stop_raises(tmp_path):
