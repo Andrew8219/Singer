@@ -17,10 +17,11 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from singer.chart.model import Chart, NoteType
+from singer.ui import lyrics
 from singer.ui.geometry import PianoRollGeometry, ViewConfig
 
 # Colours chosen to stay legible on the dark background.
@@ -40,10 +41,10 @@ NOTE_COLOURS = {
     NoteType.FREESTYLE: QColor(70, 76, 92),
 }
 
-LYRIC_STRIP_PX = 68
+LYRIC_STRIP_PX = 116
 
-LYRIC_FONT_PT = 15
-LYRIC_ACTIVE_FONT_PT = 20
+LYRIC_FONT_PT = 16
+LYRIC_ACTIVE_FONT_PT = 22
 
 # Live F0 line colours by pitch error (cents)
 COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
@@ -238,11 +239,7 @@ class PianoRoll(QWidget):
         self._now_ms = 0.0
         self._font = QFont()
         self._font.setPointSize(11)
-        self._font_lyric = QFont()
-        self._font_lyric.setPointSize(LYRIC_FONT_PT)
-        self._font_lyric_active = QFont()
-        self._font_lyric_active.setPointSize(LYRIC_ACTIVE_FONT_PT)
-        self._font_lyric_active.setBold(True)
+        self._line_fonts: dict[tuple[int, bool], QFont] = {}
         # Display-only history: bounded ring (full trace lives in LiveSession).
         self._live = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=hop_ms)
         self._k_phrase = 0
@@ -447,35 +444,94 @@ class PianoRoll(QWidget):
         painter.setPen(QPen(CURSOR, 2))
         painter.drawLine(x, 0, x, height)
 
-    def _draw_lyrics(self, painter, geo, width, roll_height) -> None:
-        """Current phrase big next to the notes, sung syllable highlighted.
+    def _line_font(self, pt: int, bold: bool = False) -> QFont:
+        """Cached lyric font (paint path must not allocate per frame)."""
+        key = (int(pt), bool(bold))
+        font = self._line_fonts.get(key)
+        if font is None:
+            font = QFont()
+            font.setPointSize(key[0])
+            font.setBold(key[1])
+            self._line_fonts[key] = font
+        return font
 
-        Karaoke style: the whole current phrase (``phrase_at``) is drawn
-        bright so the eye reads ahead; the active syllable is white, bold
-        and larger; neighbouring phrases stay dim.  Baseline sits at the
-        top of the strip, right under the notes — not at the screen edge.
+    def _draw_lyric_line(
+        self, painter, text: str, cx: float, top_y: float,
+        max_width_px: float, fill: float,
+        base: QColor, sung: QColor, *,
+        preview: bool = False, bold: bool = True, top_pt: int = 22,
+    ) -> float:
+        """Draw one centered lyric line with a karaoke fill. No repaint.
+
+        Returns the y below the drawn block.  ``fill`` is the fraction of
+        characters already sung (see :mod:`singer.ui.lyrics`); the sung
+        prefix is painted under a clip rect, so the boundary moves
+        smoothly.  Cost is O(visual lines) — one or two — never O(history).
         """
-        active = geo.active_note(self._now_ms)
-        visible = geo.visible_notes(self._now_ms)
-        if not visible:
+        def measure(t: str, pt: int) -> float:
+            return float(QFontMetrics(self._line_font(pt, bold)).horizontalAdvance(t))
+
+        visual, pt = lyrics.layout_lyric_lines(
+            text, max_width_px, measure, top_pt=top_pt)
+        font = self._line_font(pt, bold)
+        fm = QFontMetrics(font)
+        y = top_y
+        if preview:
+            painter.save()
+            painter.setOpacity(0.55)
+        total_chars = sum(len(part) for part in visual) or 1
+        sung_chars = fill * total_chars
+        acc = 0.0
+        for part in visual:
+            if not part:
+                continue
+            w = float(fm.horizontalAdvance(part))
+            x = cx - w / 2.0
+            baseline = y + fm.ascent()
+            painter.setFont(font)
+            painter.setPen(QPen(base, 1))
+            painter.drawText(int(x), int(baseline), part)
+            share = min(len(part), max(0.0, sung_chars - acc)) / max(len(part), 1)
+            acc += len(part)
+            if share > 0.0 and not preview:
+                painter.save()
+                painter.setClipRect(
+                    int(x), int(baseline - fm.ascent() - 4),
+                    max(1, int(w * share)), fm.ascent() + fm.descent() + 8,
+                )
+                painter.setPen(QPen(sung, 1))
+                painter.drawText(int(x), int(baseline), part)
+                painter.restore()
+            y += fm.height()
+        if preview:
+            painter.restore()
+        return y
+
+    def _draw_lyrics(self, painter, geo, width, roll_height) -> None:
+        """Current line big and centered, next line dim below it (18.2).
+
+        The line is a chart phrase (``"".join`` of its syllables); the
+        karaoke fill follows syllable times with interpolation inside the
+        sounding syllable.  Syllable cells on the timeline are gone —
+        only the presentation changed, the notes still carry the timing
+        the scorer needs.
+        """
+        current, nxt = lyrics.lyric_lines(geo.phrases, self._now_ms)
+        if current is None:
             return
-        phrase = geo.phrase_at(self._now_ms)
-        phrase_ids = {id(n) for n in phrase.notes} if phrase is not None else set()
-        baseline_y = roll_height + LYRIC_STRIP_PX * 0.55
-        for note in visible:
-            if not note.text:
-                continue
-            if note is active:
-                painter.setFont(self._font_lyric_active)
-                painter.setPen(TEXT_ACTIVE)
-            elif id(note) in phrase_ids:
-                painter.setFont(self._font_lyric)
-                painter.setPen(TEXT)
-            else:
-                painter.setFont(self._font)
-                painter.setPen(TEXT_DIM)
-            x = geo.time_to_x(note.start_ms, self._now_ms, width)
-            text_w = painter.fontMetrics().horizontalAdvance(note.text)
-            if x > width or x + text_w < 0:
-                continue
-            painter.drawText(int(x), int(baseline_y), note.text)
+        cx = width / 2.0
+        max_w = max(50.0, width - 40.0)
+        y = roll_height + 8.0
+        if current.text.strip():
+            fill = lyrics.phrase_fill(current, self._now_ms)
+            preview = self._now_ms < current.start_ms
+            y = self._draw_lyric_line(
+                painter, current.text, cx, y, max_w, fill,
+                TEXT, TEXT_ACTIVE, preview=preview,
+                top_pt=LYRIC_ACTIVE_FONT_PT,
+            )
+        if nxt is not None and nxt.text.strip():
+            self._draw_lyric_line(
+                painter, nxt.text, cx, y + 6.0, max_w, 0.0,
+                TEXT_DIM, TEXT_DIM, bold=False, top_pt=lyrics.NEXT_FONT_PT,
+            )
