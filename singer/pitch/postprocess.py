@@ -76,6 +76,10 @@ class VoicingGate:
         song, so a fixed conservative value from the config is used instead
         until the window has actually filled. This is a stated decision, not
         "whatever we happen to have".
+
+        The history holds background-level frames only (see ``_process``):
+        voiced frames are signal, not background, and must not move the
+        percentile they are judged against.
         """
         # math constant: 1000.0 = секунды → мс (заполнение окна порога шума)
         if self._elapsed_ms < self.noise_window_s * 1000.0 or not self._levels:
@@ -96,18 +100,26 @@ class VoicingGate:
 
     def _process(self, frame: PitchFrame) -> None:
         step_ms = self.hop_ms
-        self._levels.append(frame.rms_db)
         self._elapsed_ms += step_ms
-        # math constant: 1000.0 = секунды → мс (ёмкость окна порога шума)
-        capacity = max(1, int(round(self.noise_window_s * 1000.0 / step_ms)))
-        while len(self._levels) > capacity:
-            self._levels.popleft()
 
+        # The floor is judged from background history only: the current
+        # frame never votes on its own verdict, and voiced frames never
+        # feed the estimator at all.  Feeding every frame let the 3 s
+        # percentile catch up with a sustained loud note, after which
+        # `rms - floor >= min_snr_db` became unpassable and the gate went
+        # deaf to the very signal it had accepted (line and score to zero
+        # from ~3 s on a flat tone).  A frame that fails the SNR check is
+        # background *by level* regardless of why it fails otherwise, so
+        # only those frames teach the floor.  In particular a loud frame
+        # rejected for low confidence (a tracker glitch mid-note) or an
+        # out-of-range f0 (a whistle) must not raise the floor — otherwise
+        # one glitch would lock out the notes that follow it.
         floor = self.noise_floor_db
+        snr_ok = frame.rms_db - floor >= self.min_snr_db
         passes = (
             self.f0_min_hz <= frame.f0_hz <= self.f0_max_hz
             and frame.confidence >= self.min_confidence
-            and frame.rms_db - floor >= self.min_snr_db
+            and snr_ok
         )
 
         # Req 7.5: the skip follows the start of SOUND, not the start of a
@@ -132,6 +144,13 @@ class VoicingGate:
         self._silence_ms = (
             0.0 if passes else min(self._silence_ms + step_ms, self.silence_gap_ms)
         )
+
+        if not snr_ok:
+            self._levels.append(frame.rms_db)
+            # math constant: 1000.0 = секунды → мс (ёмкость окна порога шума)
+            capacity = max(1, int(round(self.noise_window_s * 1000.0 / step_ms)))
+            while len(self._levels) > capacity:
+                self._levels.popleft()
 
         # Req 20.1: only the verdict is written back.
         frame.voiced = bool(passes)

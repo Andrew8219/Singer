@@ -305,6 +305,42 @@ def test_startup_floor_ignores_the_frames_it_has_so_far(config):
     assert any(f.voiced for f in loud[skip + 1 :])
 
 
+def test_sustained_loud_tone_never_raises_the_floor(config):
+    """A held note must not deafen the gate to itself.
+
+    The floor estimates the BACKGROUND, so voiced frames must not feed
+    it: on a constant tone the old code let the 3 s percentile catch up
+    with the tone level, and from ~3 s every frame failed the 15 dB SNR
+    check (live line and score both went to zero on a flat 10 s tone).
+    """
+    gate, t = warmed_gate(config, floor_db=-60.0)
+    frames = trace([(440.0, 0.95, -12.0)] * 600, start_ms=t)
+    gate(frames)
+    skip = int(config["voicing"]["attack_skip_ms"] / HOP_MS)
+    assert all(f.voiced is True for f in frames[skip + 1 :]), (
+        "sustained tone rejected mid-note — the floor learned the signal"
+    )
+    assert gate.noise_floor_db == pytest.approx(-60.0, abs=1.0)
+
+
+def test_confidence_dip_mid_note_does_not_poison_the_floor(config):
+    """A loud frame rejected for confidence is not background by level.
+
+    Feeding every rejected frame would let a long tracker glitch fill
+    the window with loud levels and lock out the notes that follow it.
+    """
+    gate, t = warmed_gate(config, floor_db=-60.0)
+    glitch = trace([(440.0, 0.1, -12.0)] * 400, start_ms=t)
+    gate(glitch)
+    assert all(f.voiced is False for f in glitch)
+    t2 = t + 400 * HOP_MS
+    tail = trace([(440.0, 0.95, -12.0)] * 50, start_ms=t2)
+    gate(tail)
+    skip = int(config["voicing"]["attack_skip_ms"] / HOP_MS)
+    assert all(f.voiced is True for f in tail[skip + 1 :])
+    assert gate.noise_floor_db == pytest.approx(-60.0, abs=1.0)
+
+
 def test_floor_settles_on_the_percentile_after_the_window_fills(config):
     gate = VoicingGate(config, hop_ms=HOP_MS)
     frames = int(config["voicing"]["noise_floor_window_s"] * 1000 / HOP_MS) + 10
