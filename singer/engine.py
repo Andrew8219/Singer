@@ -102,6 +102,13 @@ class PerformanceResult:
     )
     trace_path: Path | None = None
     db_id: int | None = None
+    note_rows: list = field(default_factory=list)
+    """Per-note ``(index, NoteAlignment, NoteScore)`` for detail screens.
+
+    Carries the real alignment flags (18.4 missed marks) — never
+    re-derived from score patterns.  Empty only for results built by
+    hand (tests); every engine run fills it.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -608,6 +615,12 @@ class PerformanceEngine:
             all_notes,
             golden_weight=float(scoring_cfg["golden_weight"]),
         )
+        # 18.4: the results screen shows the phrase octave offset (when
+        # non-zero) with the gate flag — attached here, where the
+        # transpose results still line up 1:1 with the phrase scores.
+        for ps, tr in zip(perf_score.phrase_scores, transpose_results):
+            ps.octave_offset = tr.k_semitones
+            ps.octave_rejected = bool(tr.octave_rejected)
         return perf_score, note_rows, working_frames
 
     def _score_raw_frames(
@@ -671,6 +684,7 @@ class PerformanceEngine:
             score=perf_score,
             trace_path=trace_path,
             db_id=db_id,
+            note_rows=note_rows,
         )
 
     # ------------------------------------------------------- persistence

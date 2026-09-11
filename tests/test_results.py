@@ -18,10 +18,14 @@ from singer.scoring.align import NoteAlignment
 from singer.scoring.note_score import NoteScore
 from singer.chart.model import Note, NoteType
 from singer.ui.results import (
+    TILE_DEFS,
     build_note_rows,
+    build_phrase_rows,
+    build_summary,
     describe_bias,
-    format_score,
     format_cents,
+    format_octave,
+    format_score,
     format_vibrato,
     none_vs_zero_demo,
 )
@@ -249,3 +253,117 @@ def test_phrase_without_octave_shift():
     rows = [{"score": format_score(ps.score), "octave_rejected": False}]
     assert rows[0]["score"] == "90.0"
     assert rows[0]["octave_rejected"] is False
+
+
+# ---------------------------------------------------------------------------
+# 7. Summary screen (18.4): big total, four dimensions, bias, counts
+# ---------------------------------------------------------------------------
+
+def _demo_score(**over):
+    fields = dict(score=87.3, mean_signed_error=5.2, n_notes_total=10,
+                  n_notes_scored=8,
+                  dimension_means={"pitch": 90.0, "rhythm": 85.0,
+                                   "duration": None, "stability": 70.0})
+    fields.update(over)
+    return PerformanceScore(**fields)
+
+
+def test_build_summary_first_screen_fields():
+    """Total, four dims, bias line, scored/total counts."""
+    summary = build_summary(_demo_score())
+    assert summary["total"] == "87.3"
+    assert summary["dims"] == {"pitch": "90.0", "rhythm": "85.0",
+                               "duration": "—", "stability": "70.0"}
+    assert "выше" in summary["bias"]
+    assert summary["counts"] == "8/10"
+
+
+def test_build_summary_none_total_is_dash():
+    summary = build_summary(_demo_score(score=None, dimension_means={}))
+    assert summary["total"] == "—"
+    assert set(summary["dims"]) == {"pitch", "rhythm", "duration", "stability"}
+    assert all(v == "—" for v in summary["dims"].values())
+
+
+def test_tile_defs_single_source_no_breath():
+    """Live tiles and results screen read the same four captions."""
+    from singer.ui import main_window as mw
+
+    assert mw.TILE_DEFS is TILE_DEFS
+    assert [k for k, _n in TILE_DEFS] == ["pitch", "stability", "rhythm",
+                                          "duration"]
+    assert "дыхание" not in " ".join(n for _k, n in TILE_DEFS).lower()
+
+
+# ---------------------------------------------------------------------------
+# 8. Phrase rows show the recorded octave, never a score heuristic
+# ---------------------------------------------------------------------------
+
+def test_phrase_row_shows_recorded_octave():
+    """k=+12 recorded by the engine renders; low score alone shows none.
+
+    Mutation guard: the old ``score < 80`` heuristic must not come back —
+    a struggling phrase at k=0 shows a dash, not a phantom shift.
+    """
+    shifted = PhraseScore(score=96.0, note_weights=[100.0],
+                          note_scores=[96.0], total_weight=100.0,
+                          octave_offset=12, octave_rejected=False)
+    plain = PhraseScore(score=45.0, note_weights=[100.0],
+                        note_scores=[45.0], total_weight=100.0,
+                        octave_offset=0, octave_rejected=False)
+    rows = build_phrase_rows([shifted, plain])
+    assert rows[0]["octave"] == "+12"
+    assert rows[0]["octave_rejected"] is False
+    assert rows[1]["octave"] == "—"
+
+
+def test_phrase_row_rejected_flag():
+    ps = PhraseScore(score=40.0, note_weights=[100.0],
+                     note_scores=[40.0], total_weight=100.0,
+                     octave_offset=0, octave_rejected=True)
+    (row,) = build_phrase_rows([ps])
+    assert row["octave"] == "—"
+    assert row["octave_rejected"] is True
+
+
+def test_format_octave_values():
+    assert format_octave(None, False) == "—"
+    assert format_octave(0, False) == "—"
+    assert format_octave(12, False) == "+12"
+    assert format_octave(-12, False) == "-12"
+    assert format_octave(0, True) == "—"
+    assert format_octave(12, True) == "+12 (отклонена)"
+
+
+def test_engine_attaches_phrase_octaves_and_note_rows(tmp_path):
+    """run_offline records per-phrase k and hands detail rows over.
+
+    +12 transpose resolves (offset visible); a fifth (+7) is refused by
+    the accept gate (rejected flag, offset held at 0).
+    """
+    from singer.config.store import ConfigStore
+    from singer.engine import PerformanceEngine
+    from tests.fixtures.singer import SyntheticSinger
+
+    engine = PerformanceEngine(ConfigStore())
+    storage = {"db_path": tmp_path / "takes.db",
+               "trace_dir": tmp_path / "traces", "keep_audio": False}
+
+    up = SyntheticSinger.with_notes(
+        [(500, 1000, 69)]).perfect().transpose(semitones=12)
+    chart12, wav12 = up.render(tmp_path, stem="oct12")
+    r12 = engine.run_offline(chart12, wav12, **storage)
+    assert r12.score.phrase_scores[0].octave_offset == 12
+    assert r12.score.phrase_scores[0].octave_rejected is False
+
+    fifth = SyntheticSinger.with_notes(
+        [(500, 1000, 69)]).perfect().transpose(semitones=7)
+    chart7, wav7 = fifth.render(tmp_path, stem="oct7")
+    r7 = engine.run_offline(chart7, wav7, **storage)
+    assert r7.score.phrase_scores[0].octave_offset == 0
+    assert r7.score.phrase_scores[0].octave_rejected is True
+
+    assert len(r12.note_rows) == len(
+        [ns for ns in r12.score.note_scores if ns.final_score is not None])
+    assert [i for i, _al, _ns in r12.note_rows] == sorted(
+        i for i, _al, _ns in r12.note_rows)

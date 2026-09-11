@@ -620,6 +620,14 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-11, part 12 — 18.4 results screen:
+  First tab: big total, 4 dims (shared TILE_DEFS, moved to results.py),
+  bias, counts.  Second tab: phrase table (recorded k, rejected flag) +
+  note table (real alignment missed marks).  Engine attaches k/rejected
+  per phrase and hands note_rows on the result; placeholder phrase-table
+  garbage (score<80 heuristic, weight-as-score columns) deleted.
+  Mutations (dropped attach, parroting tiles) kill.  Evidence:
+  docs/results.png + docs/results_detail.png.  Suite: 527 passed.
 - Session log 2026-09-11, part 11 — jerky ball + flat hearing:
   Lab repro (tools/diag_octaves.py): YIN clean to SNR 10 dB, 15.1% slipped
   frames at SNR 5 dB (runs 1-4) — intermittent octave locks pull the pitch

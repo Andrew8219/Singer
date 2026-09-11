@@ -50,6 +50,17 @@ class PhraseScore:
     total_weight: float = 0.0
     """Sum of weights for notes that contributed to the score."""
 
+    octave_offset: int | None = None
+    """Transpose k in semitones from the engine (18.4 display).
+
+    Attached by ``PerformanceEngine`` after aggregation — the aggregator
+    itself never sees transposition.  ``None`` means no valid frames
+    (transparent empty phrase); shown only when non-zero.
+    """
+
+    octave_rejected: bool = False
+    """The argmin octave was refused by the accept gate (18.4 display)."""
+
 
 @dataclass
 class PerformanceScore:

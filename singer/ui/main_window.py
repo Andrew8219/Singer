@@ -39,26 +39,20 @@ from singer.engine import PerformanceEngine
 from singer.pitch.base import PitchFrame
 from singer.pitch.postprocess import StreamingOctaveCorrector
 from singer.ui.pianoroll import PianoRoll
-from singer.ui.results import ResultsScreen, format_score
+from singer.ui.results import (
+    ResultsScreenWidget,
+    TILE_DEFS,
+    format_score,
+)
 from singer.ui.smoothing import MedianFilter5
 
 logger = logging.getLogger(__name__)
 
 REFRESH_HZ = 60
 
-# ---- live score panels (18.3) ------------------------------------------
-#: (dimension key, tile caption).  Exactly the four dimensions the engine
-#: scores — no "breath", no duplicate "intonation".  Captions follow the
-#: mock's wording; each tile reads its key from
-#: ``PerformanceScore.dimension_means``.
-TILE_DEFS: tuple[tuple[str, str], ...] = (
-    ("pitch", "Попадание в ноту"),
-    ("stability", "Стабильность"),
-    ("rhythm", "Темп"),
-    ("duration", "Длительность"),
-)
-
 #: EMA time constant for the live number, in seconds.
+#: (TILE_DEFS lives in singer.ui.results, shared by live tiles and the
+#: results screen; imported at the top so existing references keep working.)
 LIVE_SCORE_TAU_S = 0.5
 
 
@@ -501,8 +495,9 @@ class MainWindow(QMainWindow):
         }
 
         # Results screen
-        self._results_screen: ResultsScreen | None = None
+        self._results_screen = None
         self._showing_results = False
+        self._last_take = None
 
         self.roll = PianoRoll(self, live_gap_hops=_load_live_gap_hops())
         self.status = QLabel("Открой чарт: Файл → Открыть чарт (.txt)")
@@ -887,6 +882,7 @@ class MainWindow(QMainWindow):
         xruns = stats.xrun_count if stats is not None and hasattr(stats, "xrun_count") else 0
         total = result.score.score if result.score else None
         scored = result.score.n_notes_scored if result.score else 0
+        self._last_take = result
         self.status.setText(
             f"Итог {format_score(total)} · нот оценено: {scored} · xrun: {xruns}"
         )
@@ -972,12 +968,19 @@ class MainWindow(QMainWindow):
                 past_ms, float(fixed) if was_sung else 0.0, was_sung)
 
     def _toggle_results(self) -> None:
-        """Show/hide the results screen."""
+        """Show the results screen for the last take (18.4)."""
+        if self._last_take is None:
+            QMessageBox.information(
+                self, "Результаты", "Сыграйте take кнопкой «● Петь» — "
+                "итог появится здесь.")
+            return
         self._showing_results = not self._showing_results
-        if self._showing_results and self._results_screen is None:
-            self._results_screen = ResultsScreen()
-        if self._results_screen:
-            self._results_screen.toggle()
+        if self._showing_results:
+            self._results_screen = ResultsScreenWidget(
+                self._last_take.score, self._last_take.note_rows, self)
+            self._results_screen.show()
+        elif self._results_screen is not None:
+            self._results_screen.hide()
 
     # ---- frame ---------------------------------------------------------
 

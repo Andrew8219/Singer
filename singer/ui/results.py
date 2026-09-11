@@ -56,14 +56,135 @@ class ResultsScreen:
         self._visible = False
 
 
-if _HAS_QT:
-    class ResultsScreenWidget(QWidget):
-        """Actual Qt widget for the results screen."""
+#: (dimension key, tile caption).  Exactly the four dimensions the engine
+#: scores — no "breath", no duplicate "intonation".  Lives here (not in
+#: main_window) so both the live tiles and this screen read one list.
+TILE_DEFS: tuple[tuple[str, str], ...] = (
+    ("pitch", "Попадание в ноту"),
+    ("stability", "Стабильность"),
+    ("rhythm", "Темп"),
+    ("duration", "Длительность"),
+)
 
-        def __init__(self, parent=None):
+
+def build_summary(perf: PerformanceScore) -> dict[str, Any]:
+    """First-screen data: big total, four dimensions, bias, counts."""
+    dims = perf.dimension_means or {}
+    return {
+        "total": format_score(perf.score),
+        "dims": {key: format_score(dims.get(key)) for key, _caption in TILE_DEFS},
+        "bias": describe_bias(perf.mean_signed_error),
+        "counts": f"{perf.n_notes_scored}/{perf.n_notes_total}",
+    }
+
+
+def format_octave(k_semitones: int | None, rejected: bool) -> str:
+    """Phrase octave shift for display: shown only when non-zero.
+
+    ``None`` (no valid frames) and ``0`` both render as a dash.  A refused
+    argmin keeps the gate flag visible next to the held value.
+    """
+    if k_semitones is None or k_semitones == 0:
+        return "—"
+    text = f"{k_semitones:+d}"
+    if rejected:
+        text += " (отклонена)"
+    return text
+
+
+if _HAS_QT:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import (
+        QLabel, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    )
+
+    class ResultsScreenWidget(QWidget):
+        """Results screen in the mock style (18.4).
+
+        First tab: big total, four dimensions, bias, note counts.  Second
+        tab: phrase table (score, octave shift with gate flag) and the
+        per-note table (missed marks included).  All strings come from the
+        builders above — the widget itself computes nothing.
+        """
+
+        def __init__(self, perf: PerformanceScore,
+                     note_rows: list[tuple[int, NoteAlignment, NoteScore]] | None = None,
+                     parent=None):
             super().__init__(parent)
-            self.setWindowTitle("Результаты")
-            self.setMinimumSize(400, 300)
+            self.setWindowTitle("Результаты исполнения")
+            self.setMinimumSize(560, 420)
+            summary = build_summary(perf)
+            tabs = QTabWidget()
+            tabs.addTab(self._summary_tab(summary), "Итог")
+            tabs.addTab(self._detail_tab(perf, note_rows or []), "Фразы и ноты")
+            layout = QVBoxLayout(self)
+            layout.addWidget(tabs)
+            self.setLayout(layout)
+
+        @staticmethod
+        def _big(text: str, pt: int, bold: bool = True) -> QLabel:
+            lab = QLabel(text)
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            font = lab.font()
+            font.setPointSize(pt)
+            font.setBold(bold)
+            lab.setFont(font)
+            return lab
+
+        def _summary_tab(self, summary: dict[str, Any]) -> QWidget:
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            layout.addWidget(self._big(summary["total"], 40))
+            dims = QLabel("  ·  ".join(
+                f"{caption}: {summary['dims'][key]}"
+                for key, caption in TILE_DEFS
+            ))
+            dims.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(dims)
+            bias = QLabel(summary["bias"])
+            bias.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(bias)
+            counts = QLabel(f"Нот оценено: {summary['counts']}")
+            counts.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(counts)
+            layout.addStretch(1)
+            page.setLayout(layout)
+            return page
+
+        def _detail_tab(self, perf: PerformanceScore,
+                        note_rows: list[tuple[int, NoteAlignment, NoteScore]]) -> QWidget:
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            phrase_rows = build_phrase_rows(perf.phrase_scores)
+            phrases = QTableWidget(len(phrase_rows), 4)
+            phrases.setHorizontalHeaderLabels(["Фраза", "Счёт", "Октава", "Нот"])
+            for i, row in enumerate(phrase_rows):
+                phrases.setItem(i, 0, QTableWidgetItem(str(row["phrase"])))
+                phrases.setItem(i, 1, QTableWidgetItem(row["score"]))
+                phrases.setItem(i, 2, QTableWidgetItem(row["octave"]))
+                phrases.setItem(i, 3, QTableWidgetItem(str(row["n_notes"])))
+            layout.addWidget(phrases)
+            display = build_note_rows(
+                [idx for idx, _al, _ns in note_rows],
+                [ns for _idx, _al, ns in note_rows],
+                [al for _idx, al, _ns in note_rows],
+            )
+            notes = QTableWidget(len(display), 8)
+            notes.setHorizontalHeaderLabels(
+                ["Нота", "Итог", "Высота", "Время", "Длит.", "Ровн.", "±ц", "Статус"])
+            for i, ((idx, _al, ns), row) in enumerate(zip(note_rows, display)):
+                notes.setItem(i, 0, QTableWidgetItem(str(idx)))
+                notes.setItem(i, 1, QTableWidgetItem(format_score(ns.final_score)))
+                notes.setItem(i, 2, QTableWidgetItem(row.pitch_display))
+                notes.setItem(i, 3, QTableWidgetItem(row.rhythm_display))
+                notes.setItem(i, 4, QTableWidgetItem(row.duration_display))
+                notes.setItem(i, 5, QTableWidgetItem(row.stability_display))
+                notes.setItem(i, 6, QTableWidgetItem(row.signed_error_display))
+                notes.setItem(i, 7, QTableWidgetItem(
+                    "пропущена" if row.missed else "спета"))
+            layout.addWidget(notes)
+            page.setLayout(layout)
+            return page
 
 
 def format_score(value: float | None) -> str:
@@ -171,25 +292,22 @@ def build_note_rows(
 
 def build_phrase_rows(
     phrase_scores: list[PhraseScore],
-    phrase_has_octave_rejection: list[bool],
 ) -> list[dict[str, Any]]:
     """Build display rows for the phrase table.
 
-    Each dict has: score, pitch, rhythm, duration, stability,
-    has_octave_shift, octave_rejected.
+    Each dict has: phrase (1-based), score, octave (formatted shift or
+    dash), octave_rejected, n_notes.  The octave shift is the engine's
+    recorded value — never guessed from the score (the old
+    ``score < 80`` heuristic is gone).
     """
     rows: list[dict[str, Any]] = []
-    for ps, oct_rej in zip(phrase_scores, phrase_has_octave_rejection):
-        has_octave = ps.score is not None and ps.score < 80.0
+    for i, ps in enumerate(phrase_scores):
         rows.append({
+            "phrase": i + 1,
             "score": format_score(ps.score),
-            "pitch": format_score(ps.score),  # placeholder, actual from breakdown
-            "rhythm": format_score(ps.total_weight),
-            "duration": format_score(ps.total_weight),
-            "stability": format_score(ps.total_weight),
-            "has_octave_shift": has_octave,
-            "octave_rejected": oct_rej,
-            "total_weight": ps.total_weight,
+            "octave": format_octave(ps.octave_offset, ps.octave_rejected),
+            "octave_rejected": bool(ps.octave_rejected),
+            "n_notes": len(ps.note_scores),
         })
     return rows
 
