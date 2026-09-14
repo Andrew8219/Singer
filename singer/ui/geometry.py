@@ -13,6 +13,19 @@ from dataclasses import dataclass
 from singer.chart.model import Chart, Note
 
 
+NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#",
+              "G", "G#", "A", "A#", "B")
+
+
+def midi_name(midi: int) -> str:
+    """Pitch name for the left gutter (69 -> 'A4').
+
+    Scientific pitch notation: MIDI 60 is C4.  Sharps only — flats
+    would double the table for no gain on a 56 px strip.
+    """
+    return f"{NOTE_NAMES[int(midi) % 12]}{int(midi) // 12 - 1}"
+
+
 @dataclass(frozen=True)
 class ViewConfig:
     """Layout of the scrolling view."""

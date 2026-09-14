@@ -65,12 +65,12 @@ def main(out_path: str, tmp_dir: str) -> None:
             raise SystemExit(f"failed to save {out_path}")
         print(f"saved {out_path} ({pixmap.width()}x{pixmap.height()})")
 
-        from singer.ui.pianoroll import LYRIC_STRIP_PX
+        from singer.ui.pianoroll import LYRIC_STRIP_PX, GUTTER_W_PX
 
         ball = window.roll._ball
         print(f"ball midi: {ball.midi:.2f}, drop: {ball.drop_fraction():.2f}")
         img = pixmap.toImage()
-        bx0 = int(window.roll.width() / 3) - 8
+        bx0 = int(window.roll.width() / 3) + GUTTER_W_PX - 8
         bx1 = bx0 + 16
         # The disc (r=8) leaves a tall vertical green run in its column;
         # the flat line alone leaves only a few pixels.

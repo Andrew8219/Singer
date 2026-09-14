@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QWidget
 
 from singer.chart.model import Chart, NoteType
 from singer.ui import lyrics
-from singer.ui.geometry import PianoRollGeometry, ViewConfig
+from singer.ui.geometry import PianoRollGeometry, ViewConfig, midi_name
 
 # Colours chosen to stay legible on the dark background.
 BACKGROUND = QColor(24, 26, 32)
@@ -46,6 +46,22 @@ LYRIC_STRIP_PX = 116
 
 LYRIC_FONT_PT = 16
 LYRIC_ACTIVE_FONT_PT = 22
+
+# Left pitch gutter: note names per semitone row so the singer sees
+# which pitches the chart uses and which row to aim at.
+GUTTER_W_PX = 56
+GUTTER_FONT_PT = 11
+GUTTER_ACTIVE_BAND = QColor(88, 150, 240, 28)
+GUTTER_STRIP = QColor(30, 32, 40)
+
+
+def gutter_style(
+    midi: int, used: frozenset[int], active_midi: int | None
+) -> str:
+    """Row style for the gutter: 'active' wins over 'used' over 'idle'."""
+    if active_midi is not None and midi == active_midi:
+        return "active"
+    return "used" if midi in used else "idle"
 
 # Live F0 line colours by pitch error (cents)
 COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
@@ -359,6 +375,7 @@ class PianoRoll(QWidget):
         # Display-only history: bounded ring (full trace lives in LiveSession).
         self._live = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=hop_ms)
         self._ball = BallState()
+        self._used_midis: frozenset[int] = frozenset()
         self._k_phrase = 0
         self._active_expected_hz: float | None = None
         # Frame spacing of the pitch backend driving the overlay
@@ -371,6 +388,9 @@ class PianoRoll(QWidget):
 
     def set_chart(self, chart: Chart) -> None:
         self._geometry = PianoRollGeometry(chart, self._config)
+        self._used_midis = frozenset(
+            n.midi for p in chart.phrases for n in p.notes if n.is_pitched
+        )
         self.update()
 
     def set_position(self, now_ms: float) -> None:
@@ -485,6 +505,7 @@ class PianoRoll(QWidget):
         width = self.width()
         roll_height = max(1, self.height() - LYRIC_STRIP_PX)
 
+        self._draw_pitch_gutter(painter, geo, width, roll_height)
         self._draw_pitch_grid(painter, geo, width, roll_height)
         self._draw_notes(painter, geo, width, roll_height)
         self._draw_live_f0(painter, geo, width, roll_height)
@@ -499,17 +520,46 @@ class PianoRoll(QWidget):
         for midi in range(geo.midi_lo, geo.midi_hi + 1):
             y = geo.midi_to_y(midi, height)
             painter.setPen(QPen(GRID_OCTAVE if midi % 12 == 0 else GRID_LINE, 1))
-            painter.drawLine(0, int(y), width, int(y))
+            painter.drawLine(GUTTER_W_PX, int(y), width, int(y))
         if row >= 9:  # only label when rows are tall enough to read
             painter.setPen(QPen(GRID_LINE, 1))
+
+    def _draw_pitch_gutter(self, painter, geo, width, height) -> None:
+        """Draw left pitch gutter with note names for each semitone row."""
+        row = geo.row_height(height)
+        if row < 6:  # too small to read
+            return
+
+        gutter_x = GUTTER_W_PX - 4  # right-aligned text, 4px from right edge
+        font = self._line_font(GUTTER_FONT_PT)
+        fm = QFontMetrics(font)
+        painter.setFont(font)
+
+        for midi in range(geo.midi_lo, geo.midi_hi + 1):
+            y = geo.midi_to_y(midi, height) + fm.ascent() // 2
+            name = midi_name(midi)
+            style = gutter_style(midi, self._used_midis,
+                                 geo.active_note(self._now_ms).midi
+                                 if geo.active_note(self._now_ms) else None)
+
+            if style == "active":
+                painter.setPen(QPen(TEXT_ACTIVE, 1))
+                painter.setBrush(GUTTER_ACTIVE_BAND)
+                painter.drawRect(0, int(y - fm.ascent()), GUTTER_W_PX, fm.height())
+            elif style == "used":
+                painter.setPen(QPen(TEXT, 1))
+            else:
+                painter.setPen(QPen(TEXT_DIM, 1))
+
+            painter.drawText(gutter_x, int(y), name)
 
     def _draw_notes(self, painter, geo, width, height) -> None:
         row = geo.row_height(height)
         note_h = max(3.0, row * 0.8)
         active = geo.active_note(self._now_ms)
         for note in geo.visible_notes(self._now_ms):
-            x0 = geo.time_to_x(note.start_ms, self._now_ms, width)
-            x1 = geo.time_to_x(note.end_ms, self._now_ms, width)
+            x0 = geo.time_to_x(note.start_ms, self._now_ms, width) + GUTTER_W_PX
+            x1 = geo.time_to_x(note.end_ms, self._now_ms, width) + GUTTER_W_PX
             y = geo.midi_to_y(note.midi, height) - note_h / 2
             colour = NOTE_COLOURS.get(note.type, NOTE_COLOURS[NoteType.NORMAL])
             if note is active:
@@ -551,9 +601,9 @@ class PianoRoll(QWidget):
             if len(pts) < 2:
                 continue
             for i in range(len(pts) - 1):
-                x0 = int(pts[i][0])
+                x0 = int(pts[i][0]) + GUTTER_W_PX
                 y0 = int(pts[i][1])
-                x1 = int(pts[i + 1][0])
+                x1 = int(pts[i + 1][0]) + GUTTER_W_PX
                 y1 = int(pts[i + 1][1])
                 painter.setPen(QPen(pts[i][2], int(line_h)))
                 painter.drawLine(x0, y0, x1, y1)
@@ -561,10 +611,10 @@ class PianoRoll(QWidget):
             if pts:
                 last = pts[-1]
                 painter.setPen(QPen(last[2], int(line_h)))
-                painter.drawPoint(int(last[0]), int(last[1]))
+                painter.drawPoint(int(last[0]) + GUTTER_W_PX, int(last[1]))
 
     def _draw_cursor(self, painter, width, height) -> None:
-        x = int(self._geometry.cursor_x(width))
+        x = int(self._geometry.cursor_x(width)) + GUTTER_W_PX
         painter.setPen(QPen(CURSOR, 2))
         painter.drawLine(x, 0, x, height)
 
@@ -602,15 +652,15 @@ class PianoRoll(QWidget):
                     err = self._error_cents(
                         ball_f0, self._expected_hz_for_note(note.midi))
                     colour, glow = ball_color_for_error(err)
-        x = int(geo.cursor_x(width))
+        x = int(geo.cursor_x(width)) + GUTTER_W_PX
         y = int(y)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         tail = list(self._ball.tail)
         n = max(len(tail), 1)
         for k, (t, m) in enumerate(tail):
-            tx = geo.time_to_x(float(t), self._now_ms, width)
-            if tx < 0 or tx > width:
+            tx = geo.time_to_x(float(t), self._now_ms, width) + GUTTER_W_PX
+            if tx < GUTTER_W_PX or tx > width:
                 continue
             ty = int(geo.midi_to_y(float(m) - self._k_phrase, height))
             dot = QColor(colour)
