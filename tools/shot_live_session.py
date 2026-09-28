@@ -6,7 +6,7 @@ _drain_live_queue -> on_live_frame -> piano roll; grab the window.
 No microphone, no sounddevice, deterministic.
 
 Usage:
-    .venv/Scripts/python.exe tools/shot_live_session.py docs/live_f0_line.png
+    .venv/Scripts/python.exe tools/shot_live_session.py shots/live_f0_line.png
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ def main(out_path: str, tmp_dir: str) -> None:
         window.show()
         app.processEvents()
         pixmap = window.grab()
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         ok = pixmap.save(out_path)
         if not ok:
             raise SystemExit(f"failed to save {out_path}")
@@ -82,6 +83,6 @@ def main(out_path: str, tmp_dir: str) -> None:
 
 if __name__ == "__main__":
     main(
-        sys.argv[1] if len(sys.argv) > 1 else "docs/live_f0_line.png",
+        sys.argv[1] if len(sys.argv) > 1 else "shots/live_f0_line.png",
         sys.argv[2] if len(sys.argv) > 2 else ".",
     )

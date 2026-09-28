@@ -1,7 +1,0 @@
-pyproject.toml
-singer/__init__.py
-singer_mvp.egg-info/PKG-INFO
-singer_mvp.egg-info/SOURCES.txt
-singer_mvp.egg-info/dependency_links.txt
-singer_mvp.egg-info/requires.txt
-singer_mvp.egg-info/top_level.txt

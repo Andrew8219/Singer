@@ -61,6 +61,7 @@ def main(out_path: str, tmp_dir: str) -> None:
         window.roll.repaint()
         app.processEvents()
         pixmap = window.grab()
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         if not pixmap.save(out_path):
             raise SystemExit(f"failed to save {out_path}")
         print(f"saved {out_path} ({pixmap.width()}x{pixmap.height()})")
@@ -117,6 +118,6 @@ def _column_stats(img, bx0: int, bx1: int) -> tuple[int, int]:
 
 if __name__ == "__main__":
     main(
-        sys.argv[1] if len(sys.argv) > 1 else "docs/ball.png",
+        sys.argv[1] if len(sys.argv) > 1 else "shots/ball.png",
         sys.argv[2] if len(sys.argv) > 2 else ".",
     )
