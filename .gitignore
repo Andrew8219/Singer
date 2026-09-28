@@ -8,3 +8,19 @@ benchmarks/
 build/
 dist/
 Songs/
+
+# Task 21C: your own voice recordings (tools/record_notes.py) - personal, never committed
+recordings/
+shots/
+
+# 2026-09-27 tidy (tools/tidy.py): local-only folders and leftovers
+_to_delete/
+incoming/
+.hypothesis/
+*.log
+ffmpeg-*/
+*.7z
+*.zip
+
+# Separate UltraSinger checkout (own git repo + .venv) used by the song importer
+tools/UltraSinger/
