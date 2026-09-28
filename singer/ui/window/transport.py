@@ -20,6 +20,9 @@ class TransportMixin:
 
     def _big_button_clicked(self) -> None:
         """▶ starts singing; during a take it pauses / resumes the music."""
+        if getattr(self, "_practice", None) is not None:
+            self._stop_practice()
+            return
         if self._live_session is None:
             if self.chart is not None:
                 self._toggle_live()
@@ -50,6 +53,9 @@ class TransportMixin:
             session.release()
 
     def _finish_take(self) -> None:
+        if getattr(self, "_practice", None) is not None:
+            self._stop_practice()
+            return
         if self._live_session is not None:
             self._toggle_live()
 

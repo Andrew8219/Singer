@@ -106,6 +106,25 @@ class AudioPlayer:
         except Exception as exc:  # never fail a load over an optimisation
             logger.warning("Could not pre-convert to the device rate: %s", exc)
 
+    def load_array(self, data: np.ndarray, samplerate: int) -> None:
+        """Play a buffer made in memory (the practice guide tone, 2026-09-28).
+
+        Mono is duplicated to stereo (the songs are stereo, so every output
+        the app has opened takes two channels).  Same clock and device-rate
+        path as :meth:`load`; ``path`` stays None.
+        """
+        a = np.asarray(data, dtype=np.float32)
+        if a.ndim == 1:
+            a = np.repeat(a[:, None], 2, axis=1)  # math constant: 2 = stereo
+        self.path = None
+        self._data = a
+        self._source_data = a
+        self.samplerate = int(samplerate)
+        self.source_samplerate = int(samplerate)
+        self.channels = a.shape[1]
+        self._clock = PlaybackClock(self.samplerate)
+        self._clock.reset(0.0)
+
     @property
     def duration_ms(self) -> float:
         if self._data is None:

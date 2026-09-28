@@ -620,6 +620,34 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-28, part 4 — phrase practice (user: "add the ideas
+  you consider good and important": review ideas 1, 4, 2):
+  * results page -> «🔁 Отработать» on a problem place loops that phrase
+    (singer/practice.py Qt-free, singer/ui/window/practice.py): each
+    attempt from 2 s before the phrase, ends by itself after the last
+    window closes (+150 ms), scored with LiveSession.stop_unsaved (76f8393;
+    nothing saved), the next starts after 1.6 s; bar on the song screen:
+    attempts "58 → 64 → 72", last score + critique reason, tip, tempo
+    100/75/50 %, «Опорный звук», «Закончить».
+  * < 100 %: the backing track cannot be slowed (scipy/soxr crash here);
+    the phrase's notes play as a soft guide tone + 3-2-1 count-in from a
+    second AudioPlayer (load_array), the take runs on TempoClock(seek,
+    tempo, guide position) so frames land on the chart's own times —
+    the scorer is unchanged.  Speakers + guide: listen first (mic off),
+    then sing over the count-in only (the tone would score itself).
+  * Rules (idea 2): pitch issues start at 75 % with the guide ("far" 50 %),
+    timing/length issues at 100 %; 2 attempts in a row >= 80 at a slowed
+    tempo -> one step faster; 3 in a row >= 85 at 100 % -> "phrase ready".
+  * Tests: test_practice (11), test_practice_window (4, offscreen window +
+    FakeStream + hand-moved clock).  Mutations: attempt saved, no listen
+    on speakers, no adaptive tempo, tempo change without restart -> fail.
+  * Not done: warm-up sustain game (idea 6), history insights (idea 3,
+    waits for score calibration against the user's own ratings),
+    challenges (7), interval ear training (5, deliberately left out).
+- Session log 2026-09-28, part 3 — user's song-screen review: see commit
+  7488455 (BPM 1500 = lyrics_chart 10 ms grid, removed from the status
+  line; trail_runs; ball on its line end; 3-colour palette; idle preview;
+  REC pill; phrase-end flash; ring animation; card fade-in).
 - Session log 2026-09-28, part 2 — housekeeping without behaviour change:
   * All work of 09-24..09-28 committed (558a804, acc2224, 8f326f5; each
     verified green in a clean worktree: 701 / 776 passed).

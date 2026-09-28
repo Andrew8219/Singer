@@ -81,8 +81,12 @@ class LiveTakeMixin:
         else:
             self._start_live()
 
-    def _start_live(self) -> None:
-        """Начать живое исполнение: плеер + микрофон + движок."""
+    def _start_live(self, clock=None) -> None:
+        """Начать живое исполнение: плеер + микрофон + движок.
+
+        ``clock`` (practice, 2026-09-28): the take runs on this song clock
+        and the backing track is not started — a slowed attempt keeps its
+        own time line (singer.practice.TempoClock)."""
         if self.chart is None:
             return
         if not self._confirm_output_before_take():
@@ -100,7 +104,9 @@ class LiveTakeMixin:
             latency = read_latency_from_yaml(yaml_path, dev_id, dev_name, sr, bs)
         except Exception:
             latency = None
-        if self.player.is_loaded:
+        if clock is not None:
+            get_position_ms = clock
+        elif self.player.is_loaded:
             get_position_ms = self.player.position_ms
         else:
             # Без минусовки часы тикают от старта take.
@@ -148,7 +154,7 @@ class LiveTakeMixin:
                 self._live_queue.get_nowait()
             except queue.Empty:
                 break
-        if self.player.is_loaded and not self.player.is_playing:
+        if clock is None and self.player.is_loaded and not self.player.is_playing:
             try:
                 self.player.play()
             except AudioLoadError as exc:
@@ -162,7 +168,8 @@ class LiveTakeMixin:
                 get_position_ms=get_position_ms,
                 audio_config={"device": chosen_input} if chosen_input is not None else None,
                 input_latency_ms=float(latency) if latency is not None else 0.0,
-                echo_reference=LiveTakeMixin._echo_reference(self),
+                echo_reference=(LiveTakeMixin._echo_reference(self)
+                                if clock is None else None),
             )
         except Exception as exc:
             self.player.stop()

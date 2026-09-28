@@ -189,6 +189,7 @@ class ResultsPage(QWidget):
     again = Signal()           # sing the whole song again
     library = Signal()         # back to the library
     jump = Signal(float)       # sing again from this song time
+    practice = Signal(int, str)  # loop one phrase: (phrase index, issue kind)
     details = Signal()         # the old per-note tables
 
     def __init__(self, parent=None):
@@ -396,5 +397,13 @@ class ResultsPage(QWidget):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _c=False, ms=it.start_ms: self.jump.emit(ms))
             cl.addWidget(b)
+            pb = QPushButton("🔁  Отработать")
+            pb.setProperty("kind", "primary")
+            pb.setToolTip("Петь только эту фразу по кругу, с оценкой каждой попытки"
+                          " (попытки не сохраняются)")
+            pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            pb.clicked.connect(lambda _c=False, i=it.phrase_index, k=it.kind:
+                               self.practice.emit(int(i), str(k)))
+            cl.addWidget(pb)
             self._issues_box.addWidget(card)
             fade_in(card, CARD_FADE_STEP_MS * (self._issues_box.count() - 1))

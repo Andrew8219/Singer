@@ -25,6 +25,8 @@ class LibraryMixin:
     # ---- home / library / import -----------------------------------------
 
     def show_home(self) -> None:
+        if getattr(self, "_practice", None) is not None:
+            self._stop_practice(show_results=False)
         if self._live_session is not None:
             QMessageBox.information(self, "Идёт исполнение",
                                     "Сначала остановите пение кнопкой «Стоп + оценка».")

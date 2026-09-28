@@ -61,11 +61,13 @@ from singer.ui.window.library import LibraryMixin
 from singer.ui.window.transport import TransportMixin
 from singer.ui.window.live_take import LiveTakeMixin
 from singer.ui.window.results_flow import ResultsMixin
+from singer.ui.window.practice import PracticeMixin
 
 logger = logging.getLogger(__name__)
 
 
-class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, LiveTakeMixin, ResultsMixin, QMainWindow):
+class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, LiveTakeMixin,
+                 ResultsMixin, PracticeMixin, QMainWindow):
     """The window: pages (library, song, results) and the 60 Hz tick.
 
     Behaviour lives in the mixins of singer/ui/window/ — song screen,
@@ -132,6 +134,12 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         # Qt widgets are only touched on the GUI thread.
         self._live_session = None
         self._live_queue: queue.Queue = queue.Queue()
+        # Phrase practice (2026-09-28, singer/ui/window/practice.py).
+        self._practice = None
+        self._practice_phase = None
+        self._practice_seq = 0
+        self._practice_clock = None
+        self._practice_window = (0.0, 0.0)
         # Task 21A: paced release of queued frames (see LiveDrainPacer) and
         # the voice->ball delay readout.  Rebuilt from config per take in
         # _start_live; these defaults only serve frames outside a take.
@@ -252,6 +260,7 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         self.results_page.again.connect(self._sing_again)
         self.results_page.library.connect(self.show_home)
         self.results_page.jump.connect(self._sing_from)
+        self.results_page.practice.connect(self._start_practice)
         self.results_page.details.connect(self._toggle_results)
         self._pages.addWidget(self.results_page)
         self.setCentralWidget(self._pages)
@@ -373,6 +382,8 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         super().closeEvent(event)
 
     def _tick(self) -> None:
+        if self._practice is not None and self._practice_tick():
+            return
         live_now_ms: float | None = None
         if self._live_session is not None:
             self._drain_live_queue()
@@ -396,9 +407,10 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
                 logger.info(self._live_flow_line())
                 self._update_live_score()
         self._update_rec_pill()
-        self.roll.set_idle(not self.player.is_playing and self._live_session is None)
+        self.roll.set_idle(not self.player.is_playing and self._live_session is None
+                           and self._practice is None)
         pos = self.player.position_ms()
-        if self._live_session is not None and take_should_finish(
+        if self._live_session is not None and self._practice is None and take_should_finish(
                 pos if self.player.is_loaded else (live_now_ms or 0.0),
                 self.player.duration_ms if self.player.is_loaded else 0.0,
                 getattr(self, "_last_note_end_ms", None),
