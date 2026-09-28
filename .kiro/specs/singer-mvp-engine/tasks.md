@@ -620,6 +620,19 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-28, part 5 — warm-up and self rating:
+  * Warm-up (review idea 6, 7236478): Инструменты / ⚙ -> «Разминка: держи
+    ноту…».  singer/warmup.py (Qt-free): round 1 locks the first steady
+    note (500 ms within 60 c), rounds 2-3 a tone up / down (played first,
+    mic closed); balloon fills while within the level's yellow band, slips
+    < 350 ms forgiven, full at 10 s, gives up after 8 s; best time in
+    settings (warmup_best_s).  Window listens like the first-start check.
+  * Self rating (top-5 item 3, 8da5715): results page «А как тебе самому?»
+    1-5 stars -> takes.self_rating (migrated in place);
+    singer/rating_report.py + tools/rating_report.py: Spearman, mean app
+    score per star, takes >= 2 bands apart, verdict.  Needs >= 8 rated
+    takes; nothing is adjusted automatically — thresholds get changed
+    with the user once the report has data.
 - Session log 2026-09-28, part 4 — phrase practice (user: "add the ideas
   you consider good and important": review ideas 1, 4, 2):
   * results page -> «🔁 Отработать» on a problem place loops that phrase
