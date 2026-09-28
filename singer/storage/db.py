@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS takes (
     n_notes_scored      INTEGER,
     trace_path          TEXT,
     audio_path          TEXT,
-    level               TEXT NOT NULL DEFAULT 'pro'
+    level               TEXT NOT NULL DEFAULT 'pro',
+    self_rating         INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS note_scores (
@@ -97,6 +98,10 @@ class PerformanceDB:
         if "level" not in cols:
             self._conn.execute(
                 "ALTER TABLE takes ADD COLUMN level TEXT NOT NULL DEFAULT 'pro'")
+        # 2026-09-28: the singer's own 1-5 stars for a take (results page),
+        # to check the app's score against a human one.  NULL = not rated.
+        if "self_rating" not in cols:
+            self._conn.execute("ALTER TABLE takes ADD COLUMN self_rating INTEGER")
         self._conn.commit()
 
     def __enter__(self) -> PerformanceDB:
@@ -296,6 +301,23 @@ class PerformanceDB:
         ).fetchall()
         cols = [d[1] for d in self._conn.execute("PRAGMA table_info(note_scores)")]
         return [dict(zip(cols, row)) for row in rows]
+
+    def set_self_rating(self, take_id: int, stars: int | None) -> None:
+        """The singer's own rating of a take: 1..5 stars, None clears it."""
+        if stars is not None and not 1 <= int(stars) <= 5:
+            raise ValueError(f"self rating must be 1..5, got {stars!r}")
+        self._conn.execute("UPDATE takes SET self_rating = ? WHERE id = ?",
+                           (None if stars is None else int(stars), int(take_id)))
+        self._conn.commit()
+
+    def rated_takes(self) -> list[dict[str, Any]]:
+        """Takes with a self rating and a score, oldest first."""
+        rows = self._conn.execute(
+            "SELECT id, total_score, self_rating, level, song_title, artist, started_at "
+            "FROM takes WHERE self_rating IS NOT NULL AND total_score IS NOT NULL "
+            "ORDER BY id").fetchall()
+        keys = ("id", "total_score", "self_rating", "level", "song_title", "artist", "started_at")
+        return [dict(zip(keys, r)) for r in rows]
 
     def delete_take(self, take_id: int) -> None:
         """Delete a take and its notes (CASCADE via FK)."""

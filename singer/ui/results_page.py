@@ -156,6 +156,10 @@ def fade_in(widget: QWidget, delay_ms: int = 0) -> None:
     QTimer.singleShot(max(0, int(delay_ms)), anim.start)
 
 
+STAR_TIPS = {1: "Совсем не получилось", 2: "Слабо", 3: "Нормально", 4: "Хорошо",
+             5: "Отлично"}
+
+
 def _label(text: str, role: str | None = None, wrap: bool = False) -> QLabel:
     lab = QLabel(text)
     if role:
@@ -190,6 +194,7 @@ class ResultsPage(QWidget):
     library = Signal()         # back to the library
     jump = Signal(float)       # sing again from this song time
     practice = Signal(int, str)  # loop one phrase: (phrase index, issue kind)
+    rated = Signal(int)          # the singer's own 1..5 stars for this take
     details = Signal()         # the old per-note tables
 
     def __init__(self, parent=None):
@@ -243,6 +248,26 @@ class ResultsPage(QWidget):
         pills.addWidget(self.warn)
         pills.addStretch(1)
         mid.addLayout(pills)
+        # "How was it for you?" (2026-09-28): the singer's own stars, stored
+        # with the take, to check the score against (tools/rating_report.py).
+        rate = QHBoxLayout()
+        rate.setSpacing(2)
+        rate.addWidget(_label("А как тебе самому?", "dim"))
+        rate.addSpacing(8)
+        self._stars: list[QPushButton] = []
+        for n in range(1, 6):
+            b = QPushButton("☆")
+            b.setProperty("kind", "ghost")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(STAR_TIPS[n])
+            b.clicked.connect(lambda _c=False, k=n: self._rate(k))
+            self._stars.append(b)
+            rate.addWidget(b)
+        self.rate_note = _label("", "faint")
+        rate.addSpacing(8)
+        rate.addWidget(self.rate_note)
+        rate.addStretch(1)
+        mid.addLayout(rate)
         mid.addStretch(1)
         row.addLayout(mid, 3)
         dims = QGridLayout()
@@ -319,11 +344,25 @@ class ResultsPage(QWidget):
 
     # ---- content -------------------------------------------------------------------
 
+    def _show_stars(self, stars: int | None) -> None:
+        self.self_rating = stars
+        for i, b in enumerate(self._stars, start=1):
+            on = stars is not None and i <= stars
+            b.setText("★" if on else "☆")
+            b.setStyleSheet(f"font-size: 16pt; color: {theme.SUCCESS if on else theme.TEXT_DIM};")
+
+    def _rate(self, stars: int) -> None:
+        self._show_stars(stars)
+        self.rate_note.setText("Спасибо — это поможет подстроить оценку.")
+        self.rated.emit(int(stars))
+
     def show_take(self, *, title: str, subtitle: str, total: float | None,
                   dims: dict, critique: Critique, best: tuple[float | None, int] | None = None,
                   note: str | None = None, history: list[float] | None = None,
-                  level_title: str = "") -> None:
+                  level_title: str = "", self_rating: int | None = None) -> None:
         self.title.setText(title)
+        self._show_stars(self_rating)
+        self.rate_note.setText("")
         self.subtitle.setText(subtitle)
         self.ring.set_value(None if total is None else round(total))
         self.grade.setText(critique.grade)

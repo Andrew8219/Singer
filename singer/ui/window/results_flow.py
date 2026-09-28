@@ -59,6 +59,20 @@ class ResultsMixin:
             level_title=levels.title(level, cfg))
         self._pages.setCurrentWidget(self.results_page)
 
+    def _rate_last_take(self, stars: int) -> None:
+        """Results page stars -> takes.self_rating of the take shown."""
+        take = getattr(self, "_last_take", None)
+        db_path = _take_db_path()
+        if take is None or take.db_id is None or db_path is None:
+            return
+        try:
+            from singer.storage.db import PerformanceDB
+
+            with PerformanceDB(db_path) as db:
+                db.set_self_rating(int(take.db_id), int(stars))
+        except Exception:
+            logger.exception("saving the self rating failed")
+
     def _sing_again(self) -> None:
         """"Спеть ещё раз": the whole song from the start."""
         self._sing_from(None)

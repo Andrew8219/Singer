@@ -262,6 +262,7 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         self.results_page.library.connect(self.show_home)
         self.results_page.jump.connect(self._sing_from)
         self.results_page.practice.connect(self._start_practice)
+        self.results_page.rated.connect(self._rate_last_take)
         self.results_page.details.connect(self._toggle_results)
         self._pages.addWidget(self.results_page)
         self.setCentralWidget(self._pages)
