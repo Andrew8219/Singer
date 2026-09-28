@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from singer.chart.model import Chart
+from singer.chart.model import Chart, Note
 from singer.engine import (
     PerformanceEngine,
     PerformanceResult,
@@ -345,8 +345,9 @@ class LiveSession:
                 <= phrase.end_ms + self._tol_post_ms):
             self._phrase_buffer.append(frame)
 
-    def stop(self) -> PerformanceResult:
-        """Stop capture, score the collected frames, persist, return result."""
+    def _finish_capture(self) -> tuple[list[PitchFrame], np.ndarray, TakeCoverage]:
+        """Stop capture once: flush the tail, return (sorted raw frames,
+        audio, coverage).  A second call raises instead of scoring twice."""
         with self._lock:
             if self._stopped:
                 raise RuntimeError("LiveSession.stop() called twice")
@@ -364,7 +365,29 @@ class LiveSession:
             audio = np.concatenate(parts).astype(np.float32)
         else:
             audio = np.zeros(0, dtype=np.float32)
-        coverage = self._coverage.copy()
+        return raw, audio, self._coverage.copy()
+
+    def stop_unsaved(
+        self, keep: Callable[[Note], bool] | None = None,
+    ) -> tuple[PerformanceScore, list]:
+        """Stop and score like :meth:`stop`, but write nothing (practice
+        attempts, 2026-09-28): no DB row, no trace, no WAV — a phrase sung
+        twenty times must not enter the song's history or records.
+
+        Same pipeline, same coverage rule; ``keep`` narrows the scored notes
+        further (the practised phrase only).  Returns ``(score, note_rows)``.
+        """
+        raw, _audio, coverage = self._finish_capture()
+        perf, note_rows, _working = self._engine._run_scoring_pipeline(
+            self._chart, raw, self._backend,
+            note_filter=lambda n: (coverage.note_counts(n.start_ms, n.end_ms)
+                                   and (keep is None or keep(n))),
+        )
+        return perf, note_rows
+
+    def stop(self) -> PerformanceResult:
+        """Stop capture, score the collected frames, persist, return result."""
+        raw, audio, coverage = self._finish_capture()
         return self._engine._score_raw_frames(
             self._chart, raw, self._backend, audio, self._started_at,
             db_path=self._db_path, trace_dir=self._trace_dir,

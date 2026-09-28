@@ -280,6 +280,32 @@ def test_live_double_stop_raises(tmp_path):
         assert len(db.get_last_n(10)) == 1
 
 
+def test_stop_unsaved_scores_like_stop_and_writes_nothing(tmp_path):
+    """Practice attempts (2026-09-28): the same score as stop(), bit for
+    bit, but no DB row, no trace, no WAV."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _s, _c, _w, _sink, saved = _start_live_session(tmp_path / "a", keep_audio=True)
+    reference = saved.stop()
+    _s, _c, _w, _sink, practice = _start_live_session(tmp_path / "b", keep_audio=True)
+    perf, note_rows = practice.stop_unsaved()
+    assert perf.score == reference.score.score
+    assert len(note_rows) == len(reference.note_rows)
+    assert not (tmp_path / "b" / "takes.db").exists()
+    assert not (tmp_path / "b" / "traces").exists()
+    with pytest.raises(RuntimeError, match="twice"):
+        practice.stop()
+
+
+def test_stop_unsaved_keep_limits_the_scored_notes(tmp_path):
+    _s, chart, _w, _sink, session = _start_live_session(tmp_path)
+    notes = chart.phrases[0].notes
+    assert len(notes) == 2
+    first = notes[0]
+    perf, _rows = session.stop_unsaved(keep=lambda n: n is first)
+    assert perf.n_notes_scored == 1
+
+
 # ---------------------------------------------------------------------------
 # Task 21A — superblock size: latency goes down, results do not move.
 # ---------------------------------------------------------------------------
