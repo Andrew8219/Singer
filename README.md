@@ -34,6 +34,7 @@
 | `clean_chart_pitches.py` | Убрать октавные выбросы в чартах. |
 | `build_exe.py` | Собрать `dist/Singer/Singer.exe` и zip. |
 | `tidy.py` | Навести порядок в папке проекта (сначала показывает план). |
+| `setup_ultrasinger.py` / `--apply` | Разложить файлы Singer из `tools/ultrasinger_overlay/` в `tools/UltraSinger/` (обёртки, патч). |
 | `diag_mic_pitch.py`, `diag_hostapi.py`, `diag_live_flow.py`, `diag_octaves.py` | Диагностика: что слышит микрофон, какие звуковые API, поток живых кадров, октавные срывы. |
 | `record_notes.py` + `octave_bench.py` | Записать свои ноты и проверить определение высоты на своём голосе. |
 | `shot_home.py`, `shot_song.py`, `shot_results.py`, `shot_ball.py`, `shot_live_session.py` | Скриншоты окна без микрофона (в `shots/`). |
