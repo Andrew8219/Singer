@@ -206,6 +206,8 @@ class SongScreenMixin:
         a.triggered.connect(self._open_chart_tools)
         a = m.addAction("Калибровка задержки микрофона…")
         a.triggered.connect(self._open_calibration_wizard)
+        a = m.addAction("Разминка: держи ноту…")
+        a.triggered.connect(self._open_warmup)
         m.addSeparator()
         lm = m.addMenu("Уровень оценки")
         group = QActionGroup(lm)

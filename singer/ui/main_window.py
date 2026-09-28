@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QSlider,
     QStackedWidget,
@@ -331,6 +332,9 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         calib_action = QAction("Калибровка входной задержки…", self)
         calib_action.triggered.connect(self._open_calibration_wizard)
         tools_menu.addAction(calib_action)
+        warm_action = QAction("Разминка: держи ноту…", self)
+        warm_action.triggered.connect(self._open_warmup)
+        tools_menu.addAction(warm_action)
 
     def _set_dark_theme(self, dark: bool) -> None:
         """Home screen switch «Тёмная тема»."""
@@ -354,6 +358,26 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
                 not self._settings.get("first_run_done"):
             self._open_first_run()
         self._offer_calibration_if_needed()
+
+    def _open_warmup(self) -> None:
+        """Hold-the-note warm-up (singer/ui/warmup_dialog.py, 2026-09-28)."""
+        if self._live_session is not None or self._practice is not None:
+            QMessageBox.information(self, "Разминка", "Сначала закончи пение.")
+            return
+        from singer.ui.warmup_dialog import WarmupDialog
+
+        if self.player.is_playing:
+            self.player.pause()
+        green, yellow, _ball = self.roll._bands
+        device, _name = self._selected_input()
+        dlg = WarmupDialog(config=_load_config_store().default, input_device=device,
+                           tolerance_cents=yellow, green_cents=green,
+                           best_s=self._settings.get("warmup_best_s"),
+                           output_name=self.player.preferred_output_name, parent=self)
+        dlg.exec()
+        if dlg.best_s and dlg.best_s != self._settings.get("warmup_best_s"):
+            self._settings["warmup_best_s"] = round(float(dlg.best_s), 1)
+            self._save_settings()
 
     def _open_first_run(self) -> None:
         """Level, headphones/speakers, microphone check (singer/ui/first_run.py)."""
