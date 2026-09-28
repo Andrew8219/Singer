@@ -6,7 +6,9 @@ available measurements.
 
 **Measurements:**
 
-- ``pitch_score``: 100 / (1 + (median |err| / c50)²)
+- ``pitch_score``: 100 / (1 + (median |err| / c50)²) — the "Профессионал"
+  level.  The softer levels (singer/scoring/levels.py, 2026-09-27) set
+  ``scoring.pitch_curve`` instead: (cents, score) anchors, linear between.
 - ``rhythm_score``: 100 × occupancy^γ
 - ``duration_score``: symmetric penalty with dead zone around ratio=1
 - ``stability_score``: 100 / (1 + (std(residual) / s50)²) after vibrato
@@ -128,6 +130,23 @@ def _pitch_score(median_abs_err: float, c50: float) -> float:
     return 100.0 / (1.0 + (median_abs_err / c50) ** 2)
 
 
+def pitch_curve_score(median_abs_err: float, curve) -> float:
+    """Pitch score from (cents, score) anchors, linear between them.
+
+    Anchors must start at 0 cents and rise in cents; the score past the
+    last anchor is the last anchor's score (0 in the config).  Monotone
+    and continuous — no cliff where "51 cents is suddenly zero".
+    """
+    pts = [(float(c), float(v)) for c, v in curve]
+    if not pts or pts[0][0] != 0.0 or any(b[0] <= a[0] for a, b in zip(pts, pts[1:])):
+        raise ValueError(f"pitch_curve must start at 0 cents and rise: {curve!r}")
+    e = abs(float(median_abs_err))
+    for (c0, v0), (c1, v1) in zip(pts, pts[1:]):
+        if e <= c1:
+            return v0 + (v1 - v0) * (e - c0) / (c1 - c0)
+    return pts[-1][1]
+
+
 def _rhythm_score(occupancy: float, gamma: float) -> float:
     """100 × occupancy^γ."""
     return 100.0 * (occupancy ** gamma)
@@ -162,6 +181,7 @@ def score_note(
     *,
     k_phrase: int = 0,
     pitch_c50_cents: float = 40.0,  # config default: scoring.pitch_c50_cents
+    pitch_curve=None,  # levels: scoring.pitch_curve [(cents, score), ...]
     rhythm_gamma: float = 1.0,
     duration_tolerance: float = 0.15,  # config default: scoring.duration_tolerance
     duration_d50: float = 0.5,  # config default: scoring.duration_d50
@@ -233,7 +253,9 @@ def score_note(
         abs_errors = [abs(e) for e in valid_errors]
         result.median_err_cents = float(np.median(abs_errors))
         result.signed_error_cents = float(np.median(valid_errors))
-        result.pitch_score = _pitch_score(result.median_err_cents, pitch_c50_cents)
+        result.pitch_score = (
+            pitch_curve_score(result.median_err_cents, pitch_curve)
+            if pitch_curve else _pitch_score(result.median_err_cents, pitch_c50_cents))
     elif not note.is_pitched:
         result.pitch_score = None
         result.signed_error_cents = None

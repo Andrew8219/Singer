@@ -9,8 +9,10 @@ import yaml
 
 
 def _repo_root() -> Path:
-    """Repository root: singer/config/store.py -> singer/ -> repo/."""
-    return Path(__file__).resolve().parents[2]
+    """The project folder (or the packaged app's folder): singer.paths."""
+    from singer.paths import app_root
+
+    return app_root()
 
 
 class ConfigStore:

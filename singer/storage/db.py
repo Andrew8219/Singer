@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS takes (
     n_notes_total       INTEGER,
     n_notes_scored      INTEGER,
     trace_path          TEXT,
-    audio_path          TEXT
+    audio_path          TEXT,
+    level               TEXT NOT NULL DEFAULT 'pro'
 );
 
 CREATE TABLE IF NOT EXISTS note_scores (
@@ -89,6 +90,13 @@ class PerformanceDB:
         self._conn = _sqlite3.connect(str(self._db_path))
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
+        # 2026-09-27: difficulty levels.  Databases made before them get the
+        # column; their takes were scored by the original strict rules, so
+        # they are Professional takes.
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(takes)")}
+        if "level" not in cols:
+            self._conn.execute(
+                "ALTER TABLE takes ADD COLUMN level TEXT NOT NULL DEFAULT 'pro'")
         self._conn.commit()
 
     def __enter__(self) -> PerformanceDB:
@@ -162,6 +170,7 @@ class PerformanceDB:
         audio_path: str | None,
         performance: PerformanceScore,
         note_scores: list[tuple[int, NoteAlignment, NoteScore]],
+        level: str = "pro",
     ) -> int:
         """Insert one take with all note scores in a single transaction.
 
@@ -180,8 +189,8 @@ class PerformanceDB:
                 "config_hash, engine_version, input_device, "
                 "measured_latency_ms, phrase_scores, total_score, "
                 "mean_signed_error_cents, n_notes_total, n_notes_scored, "
-                "trace_path, audio_path"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "trace_path, audio_path, level"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     chart_hash, song_title, artist, started_at, backend,
                     config_hash, engine_version, input_device,
@@ -189,7 +198,7 @@ class PerformanceDB:
                     None,
                     performance.score, performance.mean_signed_error,
                     performance.n_notes_total, performance.n_notes_scored,
-                    trace_path, audio_path,
+                    trace_path, audio_path, str(level),
                 ),
             )
             take_id = cur.lastrowid
@@ -217,6 +226,7 @@ class PerformanceDB:
         audio_path: str | None,
         performance: PerformanceScore,
         note_scores: list[tuple[int, NoteAlignment, NoteScore]],
+        level: str = "pro",
     ) -> int:
         """Insert a flat list of (note_index, alignment, NoteScore) triples.
 
@@ -232,8 +242,8 @@ class PerformanceDB:
                 "config_hash, engine_version, input_device, "
                 "measured_latency_ms, phrase_scores, total_score, "
                 "mean_signed_error_cents, n_notes_total, n_notes_scored, "
-                "trace_path, audio_path"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "trace_path, audio_path, level"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     chart_hash, song_title, artist, started_at, backend,
                     config_hash, engine_version, input_device,
@@ -241,7 +251,7 @@ class PerformanceDB:
                     None,
                     performance.score, performance.mean_signed_error,
                     performance.n_notes_total, performance.n_notes_scored,
-                    trace_path, audio_path,
+                    trace_path, audio_path, str(level),
                 ),
             )
             take_id = cur.lastrowid

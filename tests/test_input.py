@@ -198,3 +198,76 @@ def test_callback_exception_is_captured_not_raised():
     assert stream._callback_error is not None
     assert "boom" in str(stream._callback_error)
     assert stream.stats.callback_errors == 1
+
+
+# ---------------------------------------------------------------------------
+# Stateful resampling across blocks (live drift fix, 2026-09-24).
+# The per-block version turned 256 -> 85 instead of 85.33: 0.39 % of the
+# stream vanished, so live frame times fell ~3.9 ms/s behind the song and
+# pitch read ~7 cents sharp.  Every older test used blocksize 480 (a
+# multiple of 3), which hid it.
+# ---------------------------------------------------------------------------
+
+_YIN_CFG = {
+    "pitch": {"yin_frame_length": 1024, "yin_hop_size": 160, "yin_threshold": 0.15},
+    "voicing": {"f0_min_hz": 65.0, "f0_max_hz": 1200.0},
+}
+
+
+def _resample_in_blocks(blocksize: int, signal: np.ndarray) -> np.ndarray:
+    stream, _ = _make_stream(sample_rate=48000, blocksize=blocksize)
+    parts = [
+        stream._resample(signal[i:i + blocksize])
+        for i in range(0, len(signal), blocksize)
+    ]
+    return np.concatenate(parts)
+
+
+@pytest.mark.parametrize("blocksize", [256, 480, 512, 333])
+def test_blockwise_resampling_keeps_exact_length(blocksize):
+    """10 s at 48 kHz -> 160000 samples at 16 kHz whatever the blocksize."""
+    n = 48000 * 10
+    out = _resample_in_blocks(blocksize, np.zeros(n, dtype=np.float32))
+    assert abs(out.size - n // 3) <= 1, (
+        f"blocksize {blocksize}: {out.size} samples, drift "
+        f"{1000.0 * (out.size - n / 3) / 16000:+.1f} ms per 10 s"
+    )
+
+
+@pytest.mark.parametrize("blocksize", [256, 512])
+def test_blockwise_resampling_equals_one_shot(blocksize):
+    """Blocks are one continuous signal: same output as a single call."""
+    rng = np.random.default_rng(7)
+    sig = rng.standard_normal(48000).astype(np.float32)
+    blocks = _resample_in_blocks(blocksize, sig)
+    stream, _ = _make_stream(sample_rate=48000, blocksize=blocksize)
+    whole = stream._resample(sig)
+    m = min(blocks.size, whole.size)
+    assert abs(blocks.size - whole.size) <= 1
+    np.testing.assert_allclose(blocks[:m], whole[:m], rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("blocksize", [256, 512])
+def test_production_blocksize_resample_then_yin_is_unbiased(blocksize):
+    """Real blocksize (256, and 512 after xrun escalation): <= 1 cent."""
+    from singer.pitch.backend_yin import YinBackend
+
+    sr = 48000
+    t = np.arange(sr * 2, dtype=np.float64) / sr
+    tone = (0.5 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    down = _resample_in_blocks(blocksize, tone)
+    frames = YinBackend(_YIN_CFG).process_block(down, 0.0)
+    f0 = float(np.median([f.f0_hz for f in frames if f.f0_hz > 0]))
+    err = 1200.0 * np.log2(f0 / 440.0)
+    assert abs(err) <= 1.0, f"blocksize {blocksize}: {err:+.2f} cents"
+
+
+def test_resampler_reset_restarts_the_grid():
+    from singer.audio.input import StreamResampler
+
+    r = StreamResampler(48000, 16000)
+    sig = np.arange(300, dtype=np.float32)
+    first = r.process(sig)
+    r.reset()
+    again = r.process(sig)
+    np.testing.assert_array_equal(first, again)

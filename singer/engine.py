@@ -21,17 +21,38 @@ from __future__ import annotations
 
 import datetime as _dt
 import threading
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 
 import numpy as np
 
+from singer.take_coverage import TakeCoverage
+
+#: A resume re-anchors a little before the last emitted frame at most by
+#: clock granularity; frames up to it are not emitted twice.
+RESUME_OVERLAP_MS = 60.0
+
+# Clock drift (2026-09-27).  The take clock is the microphone's sample
+# count; the song clock is the output device's.  Two sound cards run at
+# slightly different real rates (0.01-0.1 %), so over a song the two drift
+# apart by tens of ms.  The take follows the song slowly: every
+# DRIFT_CHECK_MS of audio, the MEDIAN of (song position - take clock) over
+# the last DRIFT_WINDOW_MS is taken; beyond DRIFT_DEADBAND_MS the take
+# clock moves toward it by at most DRIFT_MAX_STEP_MS.  The median ignores
+# a worker stall (blocks stamped late, then early) as long as it is under
+# half the window — the reason the old ">250 ms = seek" guess failed.
+DRIFT_WINDOW_MS = 4000.0
+DRIFT_CHECK_MS = 250.0
+DRIFT_DEADBAND_MS = 25.0
+DRIFT_MAX_STEP_MS = 2.0
 from singer.chart.model import Chart, Note, Phrase
 from singer.config.store import ConfigStore
 from singer.pitch import YinBackend
 from singer.pitch.base import PitchBackend, PitchFrame
 from singer.pitch.postprocess import OctaveCorrector, VoicingGate
+from singer.scoring import levels
 from singer.scoring.aggregate import PerformanceScore, aggregate
 from singer.scoring.align import NoteAligner, NoteAlignment
 from singer.scoring.note_score import NoteScore, score_note
@@ -195,9 +216,16 @@ class LiveSession:
         db_path: Path | str | None = None,
         trace_dir: Path | str | None = None,
         keep_audio: bool | None = None,
+        echo: Any | None = None,
     ) -> None:
         self._engine = engine
         self._chart = chart
+        # Speakers (2026-09-27): singer.audio.echo.EchoCanceller removes the
+        # played track from the mic before anything else sees it.  Its
+        # output lags by a fixed number of samples; the take clock is
+        # shifted by exactly that, so frame times stay exact.
+        self._echo = echo
+        self._echo_delay_ms = (echo.delay_samples * 1000.0 / 16000.0) if echo is not None else 0.0
         self._backend = backend
         self._display_gate = display_gate
         self._on_frame = on_frame
@@ -224,9 +252,20 @@ class LiveSession:
         self._live_k = 0
         # --- superblock accumulator (real input blocks are ~5 ms, far below
         # a pitch window) ---
+        # Task 21A: the superblock size is the dominant voice->ball delay.
+        # Frames only leave this session once a whole superblock is pitched,
+        # so each emit carries (chunk - overlap) of NEW audio and the oldest
+        # of it has waited that long.  The old hardcoded max(16000, ...)
+        # = 1 s at 16 kHz made the ball trail the voice by ~1 s.  The frame
+        # grid (window/hop) does not depend on this value — overlap is
+        # hop-aligned and duplicates are dropped by exact timestamp — so
+        # live == offline stays bitwise for any size (tests/test_live.py
+        # pins that per size).  Floor: one window plus one hop, otherwise
+        # an emit would carry no new frame.
         hop = int(getattr(backend, "hop_size", 160) or 160)
         frame_len = int(getattr(backend, "frame_length", 1024) or 1024)
-        chunk = max(16000, 4 * frame_len)
+        requested = int(engine._config["live"]["superblock_samples"])
+        chunk = max(requested, frame_len + hop)
         self._chunk_samples = chunk + (-chunk % hop)
         overlap = frame_len + ((self._chunk_samples - frame_len) % hop)
         self._overlap_samples = overlap
@@ -235,6 +274,47 @@ class LiveSession:
         self._base_ms: float | None = None
         self._consumed_samples = 0
         self._last_emitted_ms = float("-inf")
+        # Seek-safe takes (2026-09-25): which song time was already sung.
+        # Frames of a rewound, already sung stretch are practice — shown,
+        # not stored; notes skipped by a forward seek are left out of the
+        # score (see singer.take_coverage).
+        self._coverage = TakeCoverage()
+        # Song clock control (2026-09-26).  The take's clock is the input
+        # sample count, anchored once; it is re-anchored ONLY when the
+        # window says the song moved (seek, pause/resume, output change).
+        # The old guess — "song position and sample clock disagree by
+        # > 250 ms, so it was a seek" — also fired on a worker stall (a
+        # GUI paint or a live score holding the GIL: blocks pile up and
+        # are all stamped with the read-time position), and on pause
+        # (position frozen): frames jumped forward, then back, and the
+        # stretch after the jump became practice — neither painted nor
+        # scored, the ball reset every time.
+        self._drift: deque[tuple[float, float]] = deque()   # (take audio ms, error ms)
+        self._audio_ms = 0.0          # audio pushed since the last anchor
+        self._drift_next_ms = DRIFT_CHECK_MS
+        self._drift_total_ms = 0.0    # correction applied so far (diagnostics)
+        self._held = False            # song not moving: drop mic blocks
+        self._await_motion = False    # released: re-anchor once it moves
+        self._motion_ref: float | None = None
+
+    def hold(self) -> None:
+        """The song stops moving (pause, before a seek): mic blocks are
+        dropped until :meth:`release` — silence in a paused song is not
+        part of the take."""
+        with self._lock:
+            self._held = True
+            self._await_motion = False
+            self._motion_ref = None
+
+    def release(self) -> None:
+        """The song plays again (resume, after a seek).  The take
+        re-anchors to the song clock at the first block where that clock
+        has started moving (a restarted output stream reports its start
+        position for one output latency first)."""
+        with self._lock:
+            self._held = False
+            self._await_motion = self._base_ms is not None
+            self._motion_ref = None
 
     def attach_stream(self, stream: Any) -> None:
         """Bind the capture stream (real InputStream or test fake)."""
@@ -267,14 +347,81 @@ class LiveSession:
         with self._lock:
             if self._stopped:
                 return
+            if self._held:
+                return
+            t_song = float(song_time_first_ms)
+            t = t_song - self._echo_delay_ms
             if self._base_ms is None:
-                self._base_ms = float(song_time_first_ms)
+                self._base_ms = t
+            elif self._await_motion:
+                if self._motion_ref is None or t <= self._motion_ref + 0.5:
+                    if self._motion_ref is None:
+                        self._motion_ref = t
+                    return
+                self._await_motion = False
+                self._resync(t)
+                if self._echo is not None:
+                    self._echo.reset_stream(t_song)
+            else:
+                self._track_drift(t, samples.size)
+            if self._echo is not None:
+                samples = self._echo.process(samples, t_song)
             self._audio_parts.append(samples)
             self._buf = np.concatenate([self._buf, samples]) if self._buf.size else samples
             while self._buf.size >= self._chunk_samples:
                 self._emit_chunk(self._chunk_samples, final=False)
             # NOTE: the sub-frame tail (< frame_length at stop) is dropped;
             # see stop().  At most one pitch window per take is lost.
+
+    def _track_drift(self, song_time_first_ms: float, n_samples: int) -> None:
+        """Follow the song clock slowly (see DRIFT_*; lock held)."""
+        expected = self._base_ms + (
+            self._consumed_samples + self._buf.size) * 1000.0 / self._sample_rate
+        self._drift.append((self._audio_ms, song_time_first_ms - expected))
+        self._audio_ms += n_samples * 1000.0 / self._sample_rate
+        while self._drift and self._drift[0][0] < self._audio_ms - DRIFT_WINDOW_MS:
+            self._drift.popleft()
+        if self._audio_ms < self._drift_next_ms:
+            return
+        self._drift_next_ms = self._audio_ms + DRIFT_CHECK_MS
+        if self._drift[-1][0] - self._drift[0][0] < 0.9 * DRIFT_WINDOW_MS:
+            return
+        med = float(np.median([e for _a, e in self._drift]))
+        if abs(med) <= DRIFT_DEADBAND_MS:
+            return
+        step = float(np.clip(med, -DRIFT_MAX_STEP_MS, DRIFT_MAX_STEP_MS))
+        self._base_ms += step
+        self._drift_total_ms += step
+        self._drift = deque((a, e - step) for a, e in self._drift)
+
+    def _resync(self, song_time_ms: float) -> None:
+        """Re-anchor the take clock to the song (lock held).
+
+        A jump back past the last emitted frame starts a new coverage
+        segment (TakeCoverage sees the time go back); a resume at the same
+        place continues the segment: frames already emitted are not
+        re-emitted (``_last_emitted_ms`` kept), a gap below the seek
+        threshold is not a seek.
+        """
+        self._base_ms = song_time_ms
+        self._consumed_samples = 0
+        self._buf = np.zeros(0, dtype=np.float32)
+        self._drift.clear()
+        self._audio_ms = 0.0
+        self._drift_next_ms = DRIFT_CHECK_MS
+        if song_time_ms < self._last_emitted_ms - RESUME_OVERLAP_MS:
+            self._last_emitted_ms = float("-inf")
+        # Live k: continue from the phrase at the new position; phrases
+        # passed again are finalized with empty buffers (transparent to
+        # the hysteresis), so the display k keeps its last value.  Same
+        # phrase (resume after a pause): its collected frames stay.
+        idx = 0
+        while (idx < len(self._phrases)
+               and self._phrases[idx].end_ms + self._tol_post_ms < song_time_ms):
+            idx += 1
+        if idx != self._phrase_idx:
+            self._phrase_idx = idx
+            self._phrase_buffer = []
 
     def _emit_chunk(self, size: int, *, final: bool) -> None:
         """Pitch ``size`` buffered samples as one chunk (lock must be held)."""
@@ -284,7 +431,8 @@ class LiveSession:
         kept = [f for f in frames if f.song_time_ms > self._last_emitted_ms]
         if kept:
             self._last_emitted_ms = kept[-1].song_time_ms
-        self._raw.extend(kept)
+        counted = [self._coverage.feed(f.song_time_ms) for f in kept]
+        self._raw.extend(f for f, c in zip(kept, counted) if c)
         if not final:
             drop = size - self._overlap_samples
             self._buf = self._buf[drop:]
@@ -297,9 +445,10 @@ class LiveSession:
         # passes a non-blocking queue put; blocking here stalls the worker.
         if kept:
             self._display_gate(kept)
-            for f in kept:
+            for f, c in zip(kept, counted):
                 self._advance_phrase(f.song_time_ms)
-                self._buffer_phrase_frame(f)
+                if c:
+                    self._buffer_phrase_frame(f)
                 self._on_frame(
                     f.song_time_ms, f.f0_hz, bool(f.voiced), self._live_k)
 
@@ -356,10 +505,12 @@ class LiveSession:
             audio = np.concatenate(parts).astype(np.float32)
         else:
             audio = np.zeros(0, dtype=np.float32)
+        coverage = self._coverage.copy()
         return self._engine._score_raw_frames(
             self._chart, raw, self._backend, audio, self._started_at,
             db_path=self._db_path, trace_dir=self._trace_dir,
             keep_audio=self._keep_audio,
+            note_filter=lambda n: coverage.note_counts(n.start_ms, n.end_ms),
         )
 
     def live_score(self, now_ms: float) -> PerformanceScore:
@@ -378,6 +529,14 @@ class LiveSession:
         no parallel formula.  Mid-take values may still move as phrase
         context grows; the UI smooths the display number.
         """
+        return score_live_inputs(self._engine._config, self._chart,
+                                 self.live_score_inputs(now_ms), backend=self._backend)
+
+    def live_score_inputs(self, now_ms: float) -> "LiveScoreInputs":
+        """Everything :meth:`live_score` needs, as plain picklable data
+        (2026-09-27): the window runs the pipeline in a separate process
+        (score_live_inputs) so a ~1 s recompute on a long song no longer
+        competes with audio capture and painting for the GIL."""
         with self._lock:
             if self._stopped:
                 raise RuntimeError("LiveSession.live_score() after stop()")
@@ -396,11 +555,15 @@ class LiveSession:
                 latest = max(
                     (f.song_time_ms for f in raw), default=float("-inf")
                 )
-                raw = raw + [f for f in tail if f.song_time_ms > latest]
-        perf_score, _note_rows, _working = self._engine._run_scoring_pipeline(
-            self._chart, raw, self._backend, skip_open_after_ms=float(now_ms)
-        )
-        return perf_score
+                if self._coverage.current is not None:
+                    tail = [f for f in tail
+                            if not self._coverage.is_new_segment(f.song_time_ms)]
+                raw = raw + [f for f in tail
+                             if f.song_time_ms > latest
+                             and not self._coverage.in_closed(f.song_time_ms)]
+            coverage = self._coverage.copy()
+        return LiveScoreInputs(frames=frames_to_array(raw), coverage=coverage,
+                               now_ms=float(now_ms))
 
     def closed_count(self, now_ms: float) -> int:
         """Notes whose window closed by ``now_ms`` (same rule as scoring).
@@ -411,11 +574,17 @@ class LiveSession:
         """
         tol_post = float(self._engine._config["window"]["tol_post_ms"])
         now = float(now_ms)
+        with self._lock:
+            coverage = self._coverage.copy()
+        if coverage.current is None:   # nothing heard yet: the old count
+            return sum(1 for phrase in self._chart.phrases for note in phrase.notes
+                       if note.end_ms + tol_post <= now)
         return sum(
             1
             for phrase in self._chart.phrases
             for note in phrase.notes
-            if note.end_ms + tol_post <= now
+            if coverage.note_counts(note.start_ms, note.end_ms, now_ms=now,
+                                    tol_post_ms=tol_post)
         )
 
     def _peek_tail_frames(self) -> list[PitchFrame]:
@@ -431,6 +600,71 @@ class LiveSession:
             return []
         t0 = self._base_ms + self._consumed_samples * 1000.0 / self._sample_rate
         return self._backend.process_block(self._buf.copy(), t0)
+
+
+@dataclass
+class LiveScoreInputs:
+    """A live-score snapshot: frames (N x 5 float64: time, f0, confidence,
+    rms, voiced), the take coverage and the song time.  Picklable."""
+
+    frames: np.ndarray
+    coverage: TakeCoverage
+    now_ms: float
+
+
+def frames_to_array(frames: list[PitchFrame]) -> np.ndarray:
+    """PitchFrames -> (N, 5) float64; exact round trip (float64 in, out)."""
+    out = np.empty((len(frames), 5), dtype=np.float64)
+    for i, f in enumerate(frames):
+        out[i] = (f.song_time_ms, f.f0_hz, f.confidence, f.rms_db, 1.0 if f.voiced else 0.0)
+    return out
+
+
+def frames_from_array(arr: np.ndarray) -> list[PitchFrame]:
+    return [PitchFrame(float(r[0]), float(r[1]), float(r[2]), float(r[3]), bool(r[4] != 0.0))
+            for r in np.asarray(arr, dtype=np.float64)]
+
+
+def score_live_inputs(config: dict, chart: Chart, inputs: LiveScoreInputs,
+                      backend: PitchBackend | None = None) -> PerformanceScore:
+    """The live score of one snapshot — the same pipeline as the final
+    score, over notes whose window closed by ``inputs.now_ms``.
+
+    A plain function of picklable arguments, so it runs in a worker
+    process (the window's ProcessPoolExecutor) or in-thread with the same
+    result bit for bit.  ``backend`` only supplies the frame spacing; a
+    fresh one is built from ``config`` when not given.
+    """
+    engine = PerformanceEngine.__new__(PerformanceEngine)
+    engine._config = config
+    engine._config_hash = ""
+    engine._level = levels.PRO
+    engine._config_store = None
+    if backend is None:
+        backend = _make_backend(config)
+    coverage = inputs.coverage
+    tol_post = float(config["window"]["tol_post_ms"])
+    now = float(inputs.now_ms)
+    perf_score, _note_rows, _working = engine._run_scoring_pipeline(
+        chart, frames_from_array(inputs.frames), backend,
+        note_filter=lambda n: coverage.note_counts(
+            n.start_ms, n.end_ms, now_ms=now, tol_post_ms=tol_post),
+    )
+    return perf_score
+
+
+def _make_echo(config: dict, reference: np.ndarray | None):
+    """EchoCanceller for a take on speakers (config ``echo``), or None."""
+    if reference is None:
+        return None
+    ecfg = dict(config.get("echo", {}) or {})
+    if not ecfg.get("enabled", True):
+        return None
+    from singer.audio.echo import EchoCanceller
+
+    return EchoCanceller(reference, filter_ms=float(ecfg.get("filter_ms", 256.0)),
+                         pre_ms=float(ecfg.get("pre_ms", 64.0)), mu=float(ecfg.get("mu", 0.4)),
+                         align=int(config.get("pitch", {}).get("yin_hop_size", 160)))
 
 
 def _make_phrase_normalizer(config: dict) -> PhraseOctaveNormalizer:
@@ -475,10 +709,22 @@ class PerformanceEngine:
     performance or reuse with explicit reset as preferred.
     """
 
-    def __init__(self, config: ConfigStore) -> None:
+    def __init__(self, config: ConfigStore, level: str | None = None) -> None:
+        """``level``: difficulty (singer.scoring.levels) — its values are laid
+        over the base config.  None = Professional, the base config itself
+        (offline tools and tests keep the original rules)."""
         self._config_store = config
-        self._config_hash = config.hash
-        self._config: dict = config.default
+        self._level = levels.PRO if level is None else levels.normalize(level, config.default)
+        if self._level == levels.PRO:
+            self._config_hash = config.hash
+            self._config: dict = config.default
+        else:
+            self._config = levels.apply(config.default, self._level)
+            self._config_hash = ConfigStore.hash_of(self._config)
+
+    @property
+    def level(self) -> str:
+        return self._level
 
     # ------------------------------------------------------------------ API
 
@@ -536,6 +782,7 @@ class PerformanceEngine:
         backend: PitchBackend,
         *,
         skip_open_after_ms: float | None = None,
+        note_filter=None,
     ) -> tuple[
         PerformanceScore,
         list[tuple[int, NoteAlignment, NoteScore]],
@@ -644,12 +891,16 @@ class PerformanceEngine:
                     # Live preview: this window is still open, so the
                     # occupancy and duration it would report are undefined.
                     continue
+                if note_filter is not None and not note_filter(note):
+                    # Live take: skipped by a seek, or (preview) still open.
+                    continue
                 phrase_notes.append(note)
                 ns = score_note(
                     alignment,
                     alignment.frames,
                     k_phrase=k_phrase,
                     pitch_c50_cents=float(scoring_cfg["pitch_c50_cents"]),
+                    pitch_curve=scoring_cfg.get("pitch_curve"),
                     rhythm_gamma=float(scoring_cfg["rhythm_gamma"]),
                     duration_tolerance=float(scoring_cfg["duration_tolerance"]),
                     duration_d50=float(scoring_cfg["duration_d50"]),
@@ -693,6 +944,7 @@ class PerformanceEngine:
         db_path: Path | str | None = None,
         trace_dir: Path | str | None = None,
         keep_audio: bool | None = None,
+        note_filter=None,
     ) -> PerformanceResult:
         """Score backend pitch frames (shared by offline and live paths).
 
@@ -704,7 +956,7 @@ class PerformanceEngine:
         """
         cfg = self._config
         perf_score, note_rows, working_frames = self._run_scoring_pipeline(
-            chart, raw_frames, backend
+            chart, raw_frames, backend, note_filter=note_filter
         )
 
         # -- 8. Persist: trace + optional WAV + DB take (commit 15.1.3) ----
@@ -815,6 +1067,7 @@ class PerformanceEngine:
                 audio_path=str(audio_path) if audio_path is not None else None,
                 performance=perf_score,
                 note_scores=note_rows,
+                level=self._level,
             )
         return trace_path, audio_path, db_id
 
@@ -830,6 +1083,7 @@ class PerformanceEngine:
         db_path: Path | str | None = None,
         trace_dir: Path | str | None = None,
         keep_audio: bool | None = None,
+        echo_reference: np.ndarray | None = None,
     ) -> LiveSession:
         """Start live capture + scoring against *chart* (commit 15.1.4).
 
@@ -880,6 +1134,7 @@ class PerformanceEngine:
             db_path=db_path,
             trace_dir=trace_dir,
             keep_audio=keep_audio,
+            echo=_make_echo(cfg, echo_reference),
         )
         if stream_factory is not None:
             stream = stream_factory(session.push_block)

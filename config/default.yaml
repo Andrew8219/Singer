@@ -97,6 +97,58 @@ scoring:
     duration: 0.15
     stability: 0.20
 
+# Уровни сложности (2026-09-27, утверждено пользователем).  Всё выше в этом
+# файле — уровень «Профессионал» (прежние строгие правила).  Уровень кладёт
+# свои значения ПОВЕРХ них (singer/scoring/levels.py); веса показателей и
+# прощение октавы одинаковы на всех уровнях.  Рекорды считаются отдельно по
+# уровням; старые результаты — «Профессионал».
+levels:
+  default: amateur
+  order: [amateur, good, pro]
+  amateur:
+    title: "Любитель"
+    alignment:
+      pitch_tolerance_cents: 150.0      # нота ещё «эта» в полутора полутонах
+    window:
+      tol_pre_ms: 250.0
+      tol_post_ms: 250.0
+    scoring:
+      # таблица пользователя: 10ц ~95, 25ц ~85, 50ц ~65-70, 75ц ~35-40, 100ц ~10-15
+      pitch_curve: [[0, 100], [5, 99], [10, 95], [25, 85], [50, 67], [75, 38], [100, 13], [150, 0]]
+      duration_tolerance: 0.35
+      stability_s50_cents: 60.0
+    critique:
+      bias_cents: 35.0
+    display:            # цвет линии/шара, центы: зелёный < green, жёлтый < yellow
+      green_cents: 30.0
+      yellow_cents: 100.0
+      ball_cents: 30.0
+  good:
+    title: "Хорошо пою"
+    alignment:
+      pitch_tolerance_cents: 100.0
+    window:
+      tol_pre_ms: 200.0
+      tol_post_ms: 200.0
+    scoring:
+      pitch_curve: [[0, 100], [5, 99], [10, 95], [25, 80], [50, 55], [75, 25], [100, 0]]
+      duration_tolerance: 0.25
+      stability_s50_cents: 45.0
+    critique:
+      bias_cents: 25.0
+    display:
+      green_cents: 25.0
+      yellow_cents: 75.0
+      ball_cents: 25.0
+  pro:
+    title: "Профессионал"
+    critique:
+      bias_cents: 15.0
+    display:
+      green_cents: 20.0
+      yellow_cents: 50.0
+      ball_cents: 20.0
+
 models:
   # Скачивание НИКОГДА не происходит само (Req 6.6): url здесь — это адрес,
   # который пользователь подтверждает вручную, а не разрешение качать.
@@ -126,6 +178,57 @@ ui:
   # rule survives a backend hop change: 3 frames = 30 ms at the yin
   # 10 ms hop, but 48 ms at the swiftf0_onnx 16 ms hop.
   live_gap_hops: 3
+  # Task 21B. Draw the ball, its trail and the live-line colour with the sung
+  # pitch shifted by WHOLE octaves toward the expected note (the note at the
+  # frame's own time; in a gap inside a phrase, the nearest note of that
+  # phrase; outside phrases no fold). Cents inside the octave are kept, so
+  # singing flat/sharp still shows; only octave slips stop "teleporting" the
+  # ball. Display only: scoring is untouched. Hides a real octave jump
+  # mid-phrase (scoring already uses one k per phrase). false = old k_phrase view.
+  display_octave_fold: true
+  # Keep the previous octave choice unless the other one is closer by more
+  # than this (semitones); stops flip-flopping near a tritone off.
+  # 2.5 (was 1.0, 2026-09-25): a held note about a tritone from a wrong chart
+  # note flipped the ball an octave up and down with ordinary vibrato.
+  display_fold_hysteresis_semitones: 2.5
+
+live:
+  # Task 21A. Pitch superblock for live takes, in 16 kHz samples (window +
+  # new audio per emit). Each emit forwards (superblock - overlap) of new
+  # audio, where overlap ~= yin_frame_length, so this sets how long a sung
+  # frame waits before it can reach the ball: 2048 -> 60 ms of new audio per
+  # emit (was a hardcoded 16000 -> ~930 ms, i.e. the ball trailed the voice
+  # by ~1 s). Frame grid and scores do not depend on it (live == offline
+  # bitwise for any size). CPU in sandbox measure: YIN ~0.75 ms per
+  # 2048-sample call, ~16 calls/s.
+  superblock_samples: 2048
+  # Display queue catch-up (main_window._drain_live_queue). Frames are
+  # replayed at their own 10 ms pace so a batch reads as motion; if the GUI
+  # stalls and more than this many ms of frames are left waiting, the excess
+  # is pushed through in one tick (same path, nothing skipped) so the ball
+  # snaps back to the present instead of trailing by the stall forever.
+  # Must stay above the new audio per emit (60 ms at superblock 2048), or
+  # every normal burst would trigger a catch-up jump.
+  max_display_backlog_ms: 150.0
+  # Voice->ball delay readout (p50/p95/p99) in the per-second flow log
+  # (Singer-debug.bat console). Samples kept per readout, one per 60 Hz tick.
+  lag_log_samples: 120
+  # 2026-09-27: the live score (the full pipeline over closed notes, ~1 s
+  # of pure Python late in a long song) runs in a separate process, not a
+  # thread, so it no longer takes the GIL from audio capture and painting.
+  # Same numbers bit for bit (engine.score_live_inputs).  false: a thread.
+  score_in_process: true
+
+# 2026-09-27: singing with speakers — the played track is subtracted from
+# the microphone (singer/audio/echo.py: two-path frequency-domain adaptive
+# filter).  Used only on takes in "Колонки" mode.  filter_ms: echo tail the
+# room may have; pre_ms: how much earlier than the latency calibration says
+# the echo may arrive; mu: adaptation step.
+echo:
+  enabled: true
+  filter_ms: 256.0
+  pre_ms: 64.0
+  mu: 0.4
 
 storage:
   keep_audio: true

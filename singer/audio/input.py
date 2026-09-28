@@ -128,6 +128,7 @@ class InputStream:
         # route it through the stats snapshot for consistency.
         self._callback_errors: int = 0
         self._blocks_processed: int = 0
+        self._resampler = StreamResampler(config.sample_rate, pitch_sample_rate)
 
         if self.input_latency_ms == 0.0:
             logger.warning(
@@ -172,6 +173,7 @@ class InputStream:
         self._callback_errors = 0
         self._blocks_processed = 0
         self.ring_buffer.reset()
+        self._resampler.reset()
         self._open_stream()
         self._worker = threading.Thread(
             target=self._worker_run, name="singer-audio-input", daemon=True
@@ -336,44 +338,25 @@ class InputStream:
     def _resample(self, block: np.ndarray) -> np.ndarray:
         """Resample ``block`` from ``config.sample_rate`` to ``pitch_sample_rate``.
 
-        Uses linear interpolation implemented purely on top of numpy. This
-        deliberately avoids importing librosa / scipy in the hot worker path:
-        those packages trigger a native-level access violation inside the
-        CPython 3.13.0 regex compiler on the current Windows toolchain the
-        first time they are imported (see test failures for evidence). Numpy
-        is already imported at module top-level and is known to be stable.
+        Stateful (see :class:`StreamResampler`): consecutive blocks are
+        treated as one continuous signal.  The old per-block version
+        rounded ``n_in * 16000 / 48000`` for every block — 256 in -> 85
+        out instead of 85.33 — so each block silently lost a third of an
+        output sample.  With the production blocksize of 256 that
+        compressed the 16 kHz stream by 0.39 %: frame timestamps (derived
+        from the sample count) fell behind the song by ~3.9 ms per second
+        (~0.7 s by the end of a song, beyond the 150 ms alignment window)
+        and every pitch read ~7 cents sharp.  Invisible in the tests,
+        which all used blocksize 480 (divisible by 3).
 
-        Linear interpolation is well within the acceptable error budget for
-        pitch extraction: 48 kHz -> 16 kHz is the dominant case and there
-        the alias-free band (0-8 kHz) covers the entire human vocal range we
-        actually score (65-1200 Hz).
+        Linear interpolation on numpy only (no librosa/scipy in the hot
+        worker path: importing them crashed the CPython 3.13.0 regex
+        compiler on the Windows toolchain).  48 kHz -> 16 kHz keeps the
+        0-8 kHz band, covering the 65-1200 Hz vocal range we score.
         """
         if self.config.sample_rate == self.pitch_sample_rate:
             return block.astype(np.float32, copy=False)
-
-        n_in = len(block)
-        if n_in == 0:
-            return np.zeros(0, dtype=np.float32)
-        n_out = int(round(n_in * self.pitch_sample_rate / self.config.sample_rate))
-        if n_out == 0:
-            return np.zeros(0, dtype=np.float32)
-
-        # Map each output sample index to a (possibly fractional) input
-        # sample index, then linearly blend the two bracketing input values.
-        # math constant: ±0.5 centres each output sample on its input span (linear resampling)
-        out_positions = (
-            np.arange(n_out, dtype=np.float64) + 0.5  # math constant: +0.5 = центр семпла
-        ) * self.config.sample_rate / self.pitch_sample_rate - 0.5  # math constant: −0.5 = центр семпла
-        np.clip(out_positions, 0.0, n_in - 1, out=out_positions)
-
-        idx0 = np.floor(out_positions).astype(np.int64)
-        idx1 = np.minimum(idx0 + 1, n_in - 1)
-        frac = (out_positions - idx0).astype(np.float32)
-
-        block64 = block.astype(np.float32)
-        return (block64[idx0] * (1.0 - frac) + block64[idx1] * frac).astype(
-            np.float32, copy=False
-        )
+        return self._resampler.process(block)
 
     def _flush_pending_xrun_logs(self) -> None:
         """Log any pending xrun events from the callback side.
@@ -407,3 +390,110 @@ class InputStream:
         else:
             indata = samples
         self._callback(indata, frames, None, status_flags)
+
+
+class StreamResampler:
+    """Linear-interpolation resampler that is continuous across blocks.
+
+    Output sample ``j`` sits at the global input position
+    ``(j + 0.5) * in_rate / out_rate - 0.5`` (sample centres aligned, as
+    before), counted from the first sample after :meth:`reset` — not from
+    the start of each block.  So ``N`` input samples always yield
+    ``N * out_rate / in_rate`` outputs (+/- 1), whatever the blocksize,
+    and the output stays on one uniform grid (no per-block phase jump).
+    Keeps one input sample of history so the interpolation can straddle
+    a block boundary.
+    """
+
+    def __init__(self, in_rate: int, out_rate: int) -> None:
+        if in_rate <= 0 or out_rate <= 0:
+            raise ValueError(f"rates must be positive, got {in_rate!r} -> {out_rate!r}")
+        self.in_rate = int(in_rate)
+        self.out_rate = int(out_rate)
+        self._step = self.in_rate / self.out_rate
+        self.reset()
+
+    def reset(self) -> None:
+        """Fresh stream: global input index 0, no history."""
+        self._n_out_done = 0          # outputs produced since reset
+        self._in_seen = 0             # inputs consumed since reset
+        self._tail = np.zeros(0, dtype=np.float32)  # last input sample(s)
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        block = np.asarray(block, dtype=np.float32).ravel()
+        if block.size == 0:
+            return np.zeros(0, dtype=np.float32)
+        buf = np.concatenate([self._tail, block]) if self._tail.size else block
+        buf_start = self._in_seen - self._tail.size   # global index of buf[0]
+        last = buf_start + buf.size - 1                # newest global index
+        self._in_seen += block.size
+        # Global position of output j, computed from j (not accumulated) so
+        # float error cannot build up over a long take.
+        j0 = self._n_out_done
+        first_pos = (j0 + 0.5) * self._step - 0.5
+        if first_pos > last:
+            self._tail = buf[-1:].copy()
+            return np.zeros(0, dtype=np.float32)
+        n = int(np.floor((last - first_pos) / self._step)) + 1
+        j = np.arange(j0, j0 + n, dtype=np.float64)
+        pos = (j + 0.5) * self._step - 0.5
+        np.clip(pos, 0.0, None, out=pos)
+        local = pos - buf_start
+        idx0 = np.floor(local).astype(np.int64)
+        idx1 = np.minimum(idx0 + 1, buf.size - 1)
+        frac = (local - idx0).astype(np.float32)
+        out = buf[idx0] * (1.0 - frac) + buf[idx1] * frac
+        self._n_out_done += n
+        # Every future output lies beyond `last`, so only the newest input
+        # sample can still be a left neighbour.
+        self._tail = buf[-1:].copy()
+        return out.astype(np.float32, copy=False)
+
+
+# ---------------------------------------------------------------------------
+# Choosing the microphone (2026-09-26: "добавь выбор ввода")
+# ---------------------------------------------------------------------------
+
+def list_input_devices(sd) -> list[tuple[int, str]]:
+    """(index, name) of the capture devices on PortAudio's default host API.
+
+    The take has always opened the default host API's default input (MME
+    on Windows), which accepts the configured 48 kHz on any device;
+    listing the same API keeps every choice openable with the same
+    settings.  Any sounddevice failure gives [] (the menu then offers only
+    "по умолчанию").
+    """
+    try:
+        default_api = sd.default.hostapi
+        if default_api is None or int(default_api) < 0:
+            default_api = 0
+        api = sd.query_hostapis(int(default_api))
+    except Exception:
+        return []
+    out: list[tuple[int, str]] = []
+    for idx in api.get("devices", []):
+        try:
+            info = sd.query_devices(idx)
+        except Exception:
+            continue
+        if int(info.get("max_input_channels", 0)) > 0:
+            out.append((int(idx), str(info.get("name", idx))))
+    return out
+
+
+def resolve_input_device(name: str | None, devices: list[tuple[int, str]]) -> int | None:
+    """Index for a remembered device name; None = system default.
+
+    Matched by name, not index: indices change when a USB microphone is
+    plugged in or out.  A name that is gone falls back to the default
+    instead of opening a wrong device.
+    """
+    if not name:
+        return None
+    for idx, n in devices:
+        if n == name:
+            return idx
+    for idx, n in devices:          # MME truncates names to 31 chars
+        if n and (name.startswith(n) or n.startswith(name)):
+            return idx
+    return None

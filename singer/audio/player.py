@@ -12,7 +12,9 @@ same discipline keeps playback glitch-free).
 from __future__ import annotations
 
 import logging
+import math
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -39,9 +41,21 @@ class AudioPlayer:
         # PortAudio preset ("low"/"high") or seconds.  Was: argument omitted
         # (= device default, measured 192 ms here); "low" gives ~107 ms.
         self.output_latency_requested: str | float = output_latency
+        # Output device chosen by the user (menu "Звук"), by NAME: indices
+        # change when devices are plugged in or out, names do not.  None =
+        # default output of the lowest-latency host API.
+        self.preferred_output_name: str | None = None
+        # Rate of the audio currently in memory and of the output stream.
+        # Equals source_samplerate until play() adapts the song to the
+        # device rate (see _match_device_rate).
         self.samplerate: int = 0
+        # Rate of the decoded file, for display; never changes after load.
+        self.source_samplerate: int = 0
         self.channels: int = 0
         self._data: np.ndarray | None = None
+        # Decoded file at its own rate: every device-rate conversion starts
+        # from here, never from an earlier conversion.
+        self._source_data: np.ndarray | None = None
         self._stream = None
         self._clock: PlaybackClock | None = None
         self._playing = False
@@ -70,7 +84,9 @@ class AudioPlayer:
 
         self.path = path
         self._data = data
+        self._source_data = data
         self.samplerate = int(samplerate)
+        self.source_samplerate = int(samplerate)
         self.channels = data.shape[1]
         self._clock = PlaybackClock(self.samplerate)
         self._clock.reset(0.0)
@@ -78,6 +94,17 @@ class AudioPlayer:
             "Loaded %s: %.1f s, %d Hz, %d ch",
             path.name, len(data) / samplerate, samplerate, self.channels,
         )
+        # Convert to the output device rate now, while the user is already
+        # waiting for the decode, so pressing play starts instantly.  play()
+        # re-checks (no-op if the device did not change).
+        try:
+            import sounddevice as sd
+        except Exception:  # no audio stack (tests, CI): play() will re-check
+            return
+        try:
+            self._match_device_rate(sd)
+        except Exception as exc:  # never fail a load over an optimisation
+            logger.warning("Could not pre-convert to the device rate: %s", exc)
 
     @property
     def duration_ms(self) -> float:
@@ -124,6 +151,44 @@ class AudioPlayer:
                     return int(index), str(api.get("name"))
         return None, "default"
 
+    @staticmethod
+    def list_output_devices(sd) -> list[tuple[int, str]]:
+        """(index, name) of output devices on the lowest-latency host API.
+
+        The same headphones/speakers appear once per host API (MME,
+        DirectSound, WASAPI, ...); listing one API keeps the menu short and
+        guarantees the choice opens on the fast path.
+        """
+        try:
+            hostapis = list(sd.query_hostapis())
+        except Exception:
+            return []
+        _dev, api_name = AudioPlayer._low_latency_output_device(sd)
+        api = next((a for a in hostapis if str(a.get("name")) == api_name), None)
+        if api is None:
+            return []
+        out = []
+        for idx in api.get("devices", []):
+            try:
+                info = sd.query_devices(idx)
+            except Exception:
+                continue
+            if int(info.get("max_output_channels", 0)) > 0:
+                out.append((int(idx), str(info.get("name", idx))))
+        return out
+
+    def _pick_output_device(self, sd) -> tuple[int | None, str]:
+        """The user's device if it is still present, else the API default."""
+        if self.preferred_output_name:
+            for idx, name in self.list_output_devices(sd):
+                if name == self.preferred_output_name:
+                    return idx, name
+            logger.warning(
+                "Output device %r not found; using the default output",
+                self.preferred_output_name,
+            )
+        return self._low_latency_output_device(sd)
+
     def _open_output_stream(self, sd, callback):
         """Open the output stream, preferring a low-latency host API.
 
@@ -132,7 +197,7 @@ class AudioPlayer:
         that do not match the device mix format, and a silent song is a
         far worse outcome than a laggy one.
         """
-        device, api_name = self._low_latency_output_device(sd)
+        device, api_name = self._pick_output_device(sd)
 
         def _open(dev):
             stream = sd.OutputStream(
@@ -162,6 +227,53 @@ class AudioPlayer:
         logger.info("Output via PortAudio default device")
         return stream
 
+    @staticmethod
+    def _device_rate(sd, device: int | None) -> int | None:
+        """Mix rate of ``device`` (PortAudio default if None), if known."""
+        try:
+            info = sd.query_devices(device, "output") if device is None \
+                else sd.query_devices(device)
+            rate = int(round(float(info["default_samplerate"])))
+        except Exception:
+            return None
+        return rate if rate > 0 else None
+
+    def _match_device_rate(self, sd) -> None:
+        """Convert the song to the output device's mix rate, once.
+
+        WASAPI in shared mode only opens at the device mix rate: a 44.1 kHz
+        MP3 on a 48 kHz device was refused ("Invalid sample rate") and the
+        player fell back to MME/default with ~100 ms more output latency.
+        Converting the decoded song once lets the low-latency host API
+        open.  The song position is carried over exactly (the clock is
+        rebuilt at the new rate and reset to the same ms), and the whole
+        track is converted in one piece with an exact rate ratio, so the
+        timeline cannot drift: N device frames always equal N / rate
+        seconds of song.  Project rule: no per-block rounding in any
+        resampling on the timeline (see input.StreamResampler).
+        """
+        if self._source_data is None:
+            return
+        device, _api = self._pick_output_device(sd)
+        target = self._device_rate(sd, device)
+        if target is None or target == self.samplerate:
+            return
+        pos = self.position_ms()
+        latency = self._clock.output_latency_ms if self._clock else 0.0
+        if target == self.source_samplerate:
+            data = self._source_data
+        else:
+            t0 = time.perf_counter()
+            data = resample_audio(self._source_data, self.source_samplerate, target)
+            logger.info(
+                "Resampled song %d -> %d Hz for the output device (%.2f s)",
+                self.source_samplerate, target, time.perf_counter() - t0,
+            )
+        self._data = data
+        self.samplerate = int(target)
+        self._clock = PlaybackClock(self.samplerate, output_latency_ms=latency)
+        self._clock.reset(pos)
+
     # ---- transport -----------------------------------------------------
 
     def play(self) -> None:
@@ -175,6 +287,7 @@ class AudioPlayer:
             raise AudioLoadError(f"sounddevice unavailable: {exc}") from exc
 
         self._finished.clear()
+        self._match_device_rate(sd)
         data = self._data
         clock = self._clock
         total = len(data)
@@ -250,3 +363,72 @@ class AudioPlayer:
     @property
     def output_latency_ms(self) -> float:
         return self._clock.output_latency_ms if self._clock else 0.0
+
+
+def resample_audio(data: np.ndarray, rate_in: int, rate_out: int) -> np.ndarray:
+    """Band-limited resampling of a whole decoded track (numpy only).
+
+    FFT method: the spectrum is truncated or zero-padded to the new length,
+    which is the ideal low-pass for this length.  The signal is zero-padded
+    to ``p * 2**k`` samples, ``p/q`` being the reduced rate ratio, so both
+    transform lengths are exact and made of small prime factors (fast), and
+    the padding keeps the circular wrap in silence.  Output length is
+    ``round(n * rate_out / rate_in)``: the whole song is converted with one
+    exact ratio, so its timeline cannot drift.  No scipy on purpose (its
+    import crashed CPython 3.13.0 on the Windows toolchain, see input.py).
+
+    ``data`` is (frames, channels) float32; returns the same layout.
+    """
+    rate_in, rate_out = int(rate_in), int(rate_out)
+    if rate_in <= 0 or rate_out <= 0:
+        raise ValueError(f"rates must be positive, got {rate_in} -> {rate_out}")
+    x = np.asarray(data, dtype=np.float32)
+    if x.ndim == 1:
+        x = x[:, None]
+    if rate_in == rate_out:
+        return x.copy()
+    n_in = x.shape[0]
+    n_out = int(round(n_in * rate_out / rate_in))
+    g = math.gcd(rate_in, rate_out)
+    p, q = rate_in // g, rate_out // g
+    pad = 4096  # math constant: guard samples so the circular wrap stays in silence
+    m = _next_smooth(-(-(n_in + pad) // p))
+    big_n, big_m = p * m, q * m
+    out = np.empty((n_out, x.shape[1]), dtype=np.float32)
+    for ch in range(x.shape[1]):
+        buf = np.zeros(big_n, dtype=np.float64)
+        buf[:n_in] = x[:, ch]
+        spec = np.fft.rfft(buf)
+        del buf
+        new = np.zeros(big_m // 2 + 1, dtype=np.complex128)
+        k = min(spec.size, new.size)
+        new[:k] = spec[:k]
+        del spec
+        y = np.fft.irfft(new, big_m) * (big_m / big_n)
+        out[:, ch] = y[:n_out]
+    return out
+
+
+def _next_smooth(n: int) -> int:
+    """Smallest integer >= n whose prime factors are all in {2, 3, 5, 7}.
+
+    FFT sizes made of small primes are fast; a power of two alone can
+    overshoot by up to 2x (a 4-minute song took ~6 s, now ~1 s).
+    """
+    n = max(1, int(n))
+    best = None
+    p2 = 1
+    while p2 < 2 * n:
+        p3 = p2
+        while p3 < 2 * n:
+            p5 = p3
+            while p5 < 2 * n:
+                p7 = p5
+                while p7 < n:
+                    p7 *= 7
+                if best is None or p7 < best:
+                    best = p7
+                p5 *= 5
+            p3 *= 3
+        p2 *= 2
+    return best
