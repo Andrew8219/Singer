@@ -1,69 +1,107 @@
-"""18.4 evidence: results widget on a real take, offscreen.
+"""Screenshot of the results page (offscreen), for design review.
 
-Runs a 2-note synthetic take offline, opens ResultsScreenWidget on the
-result, grabs the summary tab and the detail tab.  Asserts the big total
-matches the scored total (not a placeholder) and both tabs exist.
+Run from the repo root:
+    .venv\\Scripts\\python.exe tools\\shot_results.py ["part of a song name"]
+
+Takes a song from the library and a made-up take over it (deterministic:
+some phrases clean, one flat, one sharp, one not sung, one far off) — no
+microphone, nothing stored — and saves shots/20_results.png.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
 
-from PySide6.QtWidgets import QApplication, QLabel, QTabWidget
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from singer.config.store import ConfigStore
-from singer.engine import PerformanceEngine
-from singer.ui.results import ResultsScreenWidget, format_score
-from tests.fixtures.singer import SyntheticSinger
+from singer.library.catalog import filter_entries, scan_library  # noqa: E402
+from singer.scoring.aggregate import PerformanceScore, PhraseScore  # noqa: E402
+from singer.scoring.align import NoteAlignment  # noqa: E402
+from singer.scoring.critique import build_critique  # noqa: E402
+from singer.scoring.note_score import NoteScore  # noqa: E402
+from singer.ui import theme  # noqa: E402
 
 
-def main(out_path: str, tmp_dir: str) -> None:
-    import tempfile
-    from pathlib import Path
+def fake_take(chart):
+    """(PerformanceScore, note_rows) of an invented, plausible take."""
+    kinds = ["good", "good", "flat", "good", "miss", "good", "sharp", "good", "good", "late"]
+    rows, phrase_scores = [], []
+    idx = 0
+    for p_i, phrase in enumerate(chart.phrases):
+        kind = kinds[p_i % len(kinds)]
+        finals = []
+        for k, note in enumerate(phrase.notes):
+            if not note.is_scored:
+                idx += 1
+                continue
+            missed = kind == "miss" or (kind == "late" and k < 3)
+            err = {"flat": -48.0, "sharp": 38.0}.get(kind, 6.0 * ((k % 3) - 1))
+            pitch = 100.0 / (1.0 + (abs(err) / 40.0) ** 2)
+            final = 0.0 if missed else 0.4 * pitch + 0.6 * 92.0
+            dur = note.end_ms - note.start_ms
+            al = NoteAlignment(note_index=idx, note=note, missed=missed)
+            ns = NoteScore(
+                pitch_score=None if missed or not note.is_pitched else pitch,
+                rhythm_score=0.0 if missed else 92.0,
+                duration_score=None if missed else 90.0,
+                stability_score=None if missed or dur < 250 else 85.0,
+                signed_error_cents=None if missed or not note.is_pitched else err,
+                actual_duration_ms=0.0 if missed else dur * 0.95,
+                final_score=final)
+            rows.append((idx, al, ns))
+            finals.append(final)
+            idx += 1
+        phrase_scores.append(PhraseScore(score=sum(finals) / len(finals) if finals else None))
+    vals = [p.score for p in phrase_scores if p.score is not None]
+    total = sum(vals) / len(vals) if vals else None
+    score = PerformanceScore(
+        score=total, phrase_scores=phrase_scores, mean_signed_error=-4.0,
+        n_notes_total=len(rows), n_notes_scored=len(rows),
+        dimension_means={"pitch": 78.0, "stability": 84.0, "rhythm": 81.0, "duration": 88.0})
+    return score, rows
 
+
+def main() -> int:
+    out = REPO / "shots"
+    out.mkdir(exist_ok=True)
     app = QApplication([])
-    singer = SyntheticSinger.with_notes(
-        [(500, 1500, 69), (2000, 1500, 72)]
-    ).perfect()
-    with tempfile.TemporaryDirectory(dir=tmp_dir) as td:
-        tmp = Path(td)
-        chart, wav = singer.render(tmp, stem="results")
-        engine = PerformanceEngine(ConfigStore())
-        result = engine.run_offline(
-            chart, wav, db_path=tmp / "takes.db",
-            trace_dir=tmp / "traces", keep_audio=False,
-        )
-        print(f"take total: {result.score.score:.1f}")
-        widget = ResultsScreenWidget(result.score, result.note_rows)
-        widget.resize(560, 420)
-        widget.show()
-        app.processEvents()
-        pixmap = widget.grab()
-        if not pixmap.save(out_path):
-            raise SystemExit(f"failed to save {out_path}")
-        print(f"saved {out_path} ({pixmap.width()}x{pixmap.height()})")
+    app.setStyleSheet(theme.stylesheet())
+    from singer.ui.main_window import MainWindow
+    from singer.engine import PerformanceResult
 
-        tabs = widget.findChild(QTabWidget)
-        assert tabs is not None and tabs.count() == 2, "two tabs: summary + detail"
-        big = widget.findChildren(QLabel)
-        assert any(format_score(result.score.score) in lab.text() for lab in big), (
-            "big total not rendered"
-        )
-
-        tabs.setCurrentIndex(1)
+    MainWindow._offer_calibration_if_needed = lambda self: None  # noqa: E731
+    win = MainWindow()
+    win.timer.stop()
+    entries = scan_library(REPO / "Songs")
+    if len(sys.argv) > 1:
+        entries = filter_entries(entries, sys.argv[1]) or entries
+    if not entries:
+        print("no songs in Songs/")
+        return 1
+    win.load_chart(entries[0].default_chart)
+    score, rows = fake_take(win.chart)
+    result = PerformanceResult(chart_hash="", config_hash="", backend_name="yin",
+                               score=score, note_rows=rows)
+    crit = build_critique(win.chart, score, rows)
+    print(crit.grade, "|", crit.headline)
+    for it in crit.issues:
+        print(" ", it.title)
+    win._show_results(result, note=None)
+    win.resize(1600, 1000)
+    win.show()
+    for _ in range(3):
         app.processEvents()
-        detail_path = str(Path(out_path).with_name("results_detail.png"))
-        pixmap2 = widget.grab()
-        if not pixmap2.save(detail_path):
-            raise SystemExit(f"failed to save {detail_path}")
-        print(f"saved {detail_path}")
+    path = out / "20_results.png"
+    win.grab().save(str(path))
+    print(f"saved {path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main(
-        sys.argv[1] if len(sys.argv) > 1 else "docs/results.png",
-        sys.argv[2] if len(sys.argv) > 2 else ".",
-    )
+    raise SystemExit(main())

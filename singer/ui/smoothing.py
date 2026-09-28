@@ -30,6 +30,7 @@ outlier while preserving a step transition (see tests).
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from typing import Optional
 
@@ -103,3 +104,86 @@ def smooth_f0(
         smoothed = filter_obj.add(float(v))
         result[i] = smoothed if smoothed is not None else float(v)
     return result
+
+class LiveDrainPacer:
+    """How many queued live frames the GUI tick should release (Task 21A).
+
+    Frames reach the GUI in bursts, one pitch superblock at a time, but
+    each frame carries its own 10 ms slot.  Releasing a whole burst in one
+    tick would snap the ball to the newest sample and skip the motion in
+    between, so frames are released at their own pace: ``tick_ms / hop_ms``
+    per tick on average (a fractional carry, because 16.7 ms ticks and
+    10 ms hops do not divide).
+
+    Pace alone cannot catch up: after a GUI stall (dragging the window,
+    a slow repaint) the backlog would then be replayed in real time
+    forever and the ball would trail the voice by the stall length for
+    the rest of the take.  So when the backlog left after the paced
+    release would exceed ``max_backlog_ms`` worth of frames, the excess is
+    released in the same tick — through the normal frame path, so the
+    median filter and octave corrector still see every frame in order.
+
+    Qt-free and deterministic: unit-tested without a window.
+    """
+
+    def __init__(self, hop_ms: float, tick_ms: float, max_backlog_ms: float) -> None:
+        if hop_ms <= 0 or tick_ms <= 0:
+            raise ValueError(f"hop_ms and tick_ms must be positive, got {hop_ms!r}, {tick_ms!r}")
+        if max_backlog_ms < 0:
+            raise ValueError(f"max_backlog_ms must be >= 0, got {max_backlog_ms!r}")
+        self.hop_ms = float(hop_ms)
+        self.tick_ms = float(tick_ms)
+        self.max_backlog_frames = int(math.ceil(float(max_backlog_ms) / self.hop_ms))
+        self._carry = 0.0
+
+    def reset(self) -> None:
+        """Fresh take: no fractional carry."""
+        self._carry = 0.0
+
+    def budget(self, queued: int) -> int:
+        """Frames to release this tick, given ``queued`` frames waiting."""
+        queued = max(0, int(queued))
+        self._carry += self.tick_ms / self.hop_ms
+        paced = int(self._carry)
+        self._carry -= paced
+        if queued == 0:
+            # Nothing to show: this tick's whole-frame credit is dropped,
+            # not banked — otherwise the next burst would be dumped at
+            # once to "repay" the idle ticks.  Only the sub-frame carry
+            # (< 1) survives.
+            return 0
+        paced = max(paced, 1)
+        excess = queued - paced - self.max_backlog_frames
+        if excess > 0:
+            paced += excess
+        return min(paced, queued)
+
+
+class LagMeter:
+    """Voice->ball delay samples with p50/p95/p99 readout (Task 21A).
+
+    One sample per GUI tick: song clock now minus the song time of the
+    newest frame shown.  Frame times are already input-latency
+    compensated, so this is how old the voice on screen is relative to
+    the music — the number the singer feels.
+    """
+
+    def __init__(self, max_samples: int) -> None:
+        if max_samples <= 0:
+            raise ValueError(f"max_samples must be positive, got {max_samples!r}")
+        self._buf: deque[float] = deque(maxlen=int(max_samples))
+
+    def reset(self) -> None:
+        self._buf.clear()
+
+    def add(self, lag_ms: float) -> None:
+        self._buf.append(float(lag_ms))
+
+    def pop_summary(self) -> tuple[float, float, float, int] | None:
+        """(p50, p95, p99, n) since the last pop, or None if empty."""
+        if not self._buf:
+            return None
+        a = np.asarray(self._buf, dtype=np.float64)
+        self._buf.clear()
+        p50, p95, p99 = np.percentile(a, [50.0, 95.0, 99.0])
+        return float(p50), float(p95), float(p99), int(a.size)

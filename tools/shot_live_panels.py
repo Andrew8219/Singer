@@ -45,7 +45,7 @@ def main(out_path: str, tmp_dir: str) -> None:
             trace_dir=tmp / "traces",
             keep_audio=False,
         )
-        window._drain_live_queue()
+        window._drain_live_queue(flush=True)
         # Mid-take: notes are (start, duration): first ends 2000
         # (window closes 2150), second ends 3500.  At 2300 the first is
         # scored and the second still waits.

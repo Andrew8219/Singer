@@ -240,3 +240,67 @@ def test_live_numbers_smooth_toward_fresh_score():
     third = mw._smooth_live_numbers(
         second, _fake_perf(None, {}), alpha=0.5)
     assert third == second  # empty pipeline output changes nothing
+
+
+def test_live_score_in_a_worker_process_is_bitwise_the_same(tmp_path):
+    """2026-09-27: the window scores in a separate process.  The snapshot
+    (live_score_inputs) pickles, and score_live_inputs there gives exactly
+    session.live_score here — no parallel formula."""
+    import multiprocessing as mp
+    import pickle
+    from concurrent.futures import ProcessPoolExecutor
+
+    import numpy as np
+
+    from singer.config.store import ConfigStore
+    from singer.engine import PerformanceEngine, score_live_inputs
+    from tests.fixtures.singer import SyntheticSinger
+
+    singer = SyntheticSinger.with_notes(
+        [(500, 600, 60), (1400, 600, 64), (2300, 600, 62)]).perfect().offset_pitch(20.0)
+    chart, wav = singer.render(tmp_path, stem="proc")
+    import soundfile as sf
+    audio, sr = sf.read(str(wav), dtype="float32")
+
+    class _S:
+        def start(self): pass
+        def stop(self): pass
+
+    eng = PerformanceEngine(ConfigStore(), level="amateur")
+    session = eng.start_live(chart, stream_factory=lambda cb: _S(),
+                             db_path=tmp_path / "t.db", trace_dir=tmp_path / "tr",
+                             keep_audio=False)
+    block = 1600
+    for off in range(0, int(2300 * 16), block):
+        session.push_block(audio[off:off + block], off / 16.0)
+    here = session.live_score(2400.0)
+    inputs = session.live_score_inputs(2400.0)
+    pickle.loads(pickle.dumps((eng._config, chart, inputs)))
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
+        there = pool.submit(score_live_inputs, eng._config, chart, inputs).result(timeout=120)
+    assert here.score is not None
+    assert np.float64(there.score).tobytes() == np.float64(here.score).tobytes()
+    assert [ns.final_score for ns in there.note_scores] == [ns.final_score for ns in here.note_scores]
+    session.stop()
+
+
+def test_package_main_is_guarded_for_spawned_workers():
+    """A spawned worker imports singer.__main__ as __mp_main__: it must not
+    open the app (a second window per live-score process)."""
+    import runpy
+    import sys
+    import types
+
+    calls = []
+    fake = types.ModuleType("singer.app")
+    fake.main = lambda: calls.append("main") or 0
+    real = sys.modules.get("singer.app")
+    sys.modules["singer.app"] = fake
+    try:
+        runpy.run_module("singer.__main__", run_name="__mp_main__")
+        assert calls == []
+    finally:
+        if real is not None:
+            sys.modules["singer.app"] = real
+        else:
+            sys.modules.pop("singer.app", None)

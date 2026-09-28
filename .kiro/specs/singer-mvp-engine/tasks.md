@@ -620,6 +620,595 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-28 — home screen per the user's new mockup: sidebar
+  (Песни / Исполнители / Плейлисты / Избранное / Настройки, songs counter,
+  «Тёмная тема» switch), header pills (headphones/speakers, output device,
+  microphone, level) + «Импорт песни», search with a waveform decoration,
+  tabs Все / Избранное / Недавние / Плейлисты, sorting (title, artist,
+  best, recent), one row per song: cover (or a gradient with initials),
+  title/artist, Минус/Плюс/Текст pills, best score, length, «▶ Минус ▾»
+  (variants in the drop-down), «⋮» (favourite, playlists, lyrics, open
+  folder).  Artists page (click = filter chip), playlists page (create,
+  delete, click = filter), settings page (twins of the header pills, first
+  setup, latency calibration).  Rows are built once per refresh and re-
+  shown on filters; covers load in batches; lengths are read in a
+  background thread and cached (~/.singer/durations.json).  Favourites and
+  playlists: singer/library/prefs.py (~/.singer/library.json, keyed by the
+  folder under Songs/).  catalog: last_played, sort_entries, artists,
+  audio_of, DurationCache.  theme: DARK/LIGHT palettes, set_dark(); the
+  song screen and results stay dark (fixed palette in QSS, song widgets on
+  theme.DARK); accent to the mockup's aqua-green.  singer/ui/icons.py:
+  painted line icons.  Tests: test_library_view (5), theme switch.
+  tools/shot_home.py: songs, artists, settings, light theme.
+- Session log 2026-09-27, part 5 — improvements 1, 5, 6, 7, 8 and a tidy-up
+  (user: "no extra files or duplicates, strict order and harmony").
+  * Tidy: tools/tidy.py — plan by default, --apply MOVES (never deletes)
+    leftovers into _to_delete/, --purge deletes that folder.  Plan: task
+    prompts/old reports -> docs/history/, presentation -> docs/presentation/,
+    old UI screenshots -> docs/history/img/, singer/incoming/ -> incoming/
+    (an mp3 already imported — same bytes in a song folder — is a
+    duplicate), ffmpeg archives + empty ffmpeg-7.1/ (ffmpeg-7.1-shared/ is
+    used), old logs, egg-info, caches, older benchmark runs, obsolete tools
+    (batch_import, add_plus_variants, capture_live_screenshot,
+    shot_lyric_lines, shot_live_panels, diag_swiftf0/timbre/latency).
+    Protected: .git, .venv, tools/UltraSinger, recordings, config, song
+    folders.  check_hostapi.py -> tools/diag_hostapi.py.  README: structure
+    and tools tables; .gitignore: _to_delete/, incoming/, caches, archives.
+  * 7: main_window.py (1977 lines) split without behaviour change into
+    mixins singer/ui/window/{song_screen,devices,library,transport,
+    live_take,results_flow}.py + window/support.py (helpers) +
+    ui/calibration_wizard.py; MainWindow keeps __init__, menu, tick and
+    re-exports the old names.  One test now patches window.support.
+  * 6: live score in a separate process (engine.score_live_inputs over a
+    picklable snapshot, LiveSession.live_score_inputs; the window's
+    ProcessPoolExecutor, spawn; config live.score_in_process) — bitwise
+    the same as in-thread (test); singer/__main__.py guarded +
+    freeze_support (a spawned worker must not open a second window).
+    Clock drift: the take clock follows the song clock by the MEDIAN error
+    over 4 s, 25 ms deadband, <= 2 ms per 250 ms (stalls do not move it;
+    tests: 0.2 % fast clock followed within the deadband, stalls -> no
+    correction; mean instead of median -> stall test fails).  Pitch
+    backend check on real vocals: existing record_notes.py + octave_bench.py.
+  * 1: singer/library/chart_check.py (chart line text vs the words the
+    recognizer heard, from "<name>.ultrasinger.bak"; ok / differs /
+    unheard; on "Хватит" it flags exactly the misplaced first line and the
+    English part), chart_edit.py (line edits touching only their lines:
+    words, pitch, octave, move a line — clamped between neighbours, line
+    breaks follow; the other variant gets the same edits; first save
+    keeps .edit.bak), chart_compare.py + tools/compare_chart.py (reference
+    chart, e.g. USDB: offset by onset cross-correlation, key shift,
+    per-line found / right note octave-free / onset).  UI: song screen ->
+    gear -> «Проверка и правка чарта» (ui/chart_tools.py: table, listen,
+    line editor).  lyrics_chart report: "text_differs" with times.
+  * 5: singer/audio/echo.py — two-path partitioned-block frequency-domain
+    adaptive filter (16 kHz, 256-sample blocks, 256 ms tail, reference
+    64 ms ahead); on "Колонки" takes the played track is removed from the
+    mic before pitch.  Synthetic room: >12 dB less track, also while
+    singing, voice level within 2.5 dB.  Output delay = one block rounded
+    to the pitch hop; the session shifts its clock by exactly that
+    (frames identical to a take without it).  config echo.*.
+  * 8: first-start wizard (ui/first_run.py: level, headphones/speakers,
+    mic check with level meter and heard note by the app's YIN; menu
+    Инструменты -> Первая настройка…), progress line on the results page
+    (catalog.take_history per song and level; song_widgets.ProgressChart),
+    tools/build_exe.py (PyInstaller one-folder Singer.exe + zip;
+    singer/paths.py: root = exe folder when frozen; import is not
+    packaged — it needs the UltraSinger environment).
+  Tests: test_tidy, test_build_exe, test_chart_tools, test_echo,
+  test_first_run, + live-score process, __main__ guard, drift, history,
+  progress points.  Mutation checks listed above per item.
+- Session log 2026-09-27, part 4 — (1) two-row karaoke lyrics (user: "text
+  visible in two rows in advance, to follow and get ready"):
+  lyrics.karaoke_slots — line i lives in row i % 2, the active line is the
+  first not finished (+300 ms hold), the other row shows the line after
+  it; a finished line's row is refilled with the line after next, so the
+  next line is readable a whole line ahead and the intro / breaks already
+  show both lines.  lyrics.countdown: 3-2-1 dots before a line that
+  follows a pause >= 3 s (and the first line).  PianoRoll draws both rows
+  at 24 pt, one row each (shrinks, never wraps), upcoming row dimmed;
+  LYRIC_STRIP_PX 140 -> 150.  lyric_lines() kept (tests) but no longer
+  drawn.  (2) "Егор Натс - Хватит": the text did not match the blocks.
+  Analysis against UltraSinger's ASR words: the song structure of the
+  lyrics file matches the recording; the mismatches were (a) the English
+  line ("One, two, three, four"): the Russian wav2vec2 vocabulary has no
+  Latin letters, so those words had nothing to align and were placed by
+  interpolation, blind; (b) echoes / backing vocals written in
+  parentheses were charted as lead blocks.  lyrics_chart: English words
+  are aligned by their sound spelled in Cyrillic (LATIN_WORDS + letter
+  rules; shown as written, English syllable split), and parenthesized
+  backing vocals are left out (--keep-backing keeps them).  Tests: backing
+  parse, 8 spellings, 6 English syllable splits, English alignment from
+  emissions; the old "LUV is unalignable" test now uses a digit.  Mutation
+  checks: translit off (9 fail), backing kept (1), slot hold removed (2),
+  countdown gap rule removed (2).  The user must rebuild the chart
+  (lyrics_chart.py "Хватит", or --all: backing is now left out everywhere).
+- Session log 2026-09-27, part 3 — difficulty levels (user-approved):
+  Любитель / Хорошо пою / Профессионал, chosen on the home screen and in
+  the song screen's gear menu, remembered in settings.json (new user:
+  Любитель).  Professional = the base config, UNCHANGED (all older tests
+  pin it; PerformanceEngine(store) without a level is Professional).  A
+  level lays config/default.yaml `levels.<id>` over the base
+  (singer/scoring/levels.py): amateur — pitch tolerance 150 c, pitch_curve
+  0/5/10/25/50/75/100/150 c -> 100/99/95/85/67/38/13/0, duration dead zone
+  35 %, stability s50 60, windows +-250 ms; good — 100 c, curve ->
+  100/99/95/80/55/25/0 (to 100 c), 25 %, s50 45, +-200 ms.  Weights and
+  octave forgiveness identical on all levels.  New score_note(pitch_curve=)
+  (piecewise linear; None keeps the Lorentzian).  Why: at 50 c a note held
+  60-70 c off scored 0 in every dimension, like silence (user); on amateur
+  it now keeps time and length and loses pitch (70 c off: pro 0, good ~70,
+  amateur ~77).  The take's level is stored (takes.level; old databases
+  get the column, their takes = pro); records per level (best_scores(db,
+  level)); engine config_hash covers the effective config.  Roll colour
+  bands per level (display only): green/yellow/ball 30/100/30,
+  25/75/25, 20/50/20.  Critique wording per level (bias 35/25/15 c,
+  tolerance words).  Tests: test_levels.py (8), level switch UI test.
+  Mutation checks: overlay no-op, level not stored, records ignoring level,
+  bands ignored, engine ignoring level -> tests fail.
+- Session log 2026-09-27, part 2 — UI stage 3: results after the song.
+  The take finishes by itself (critique.take_should_finish: track end, or
+  4 s after the last scored note; never in the first 3 s of a take) and
+  the new ResultsPage (singer/ui/results_page.py, stack index 2) opens
+  instead of the old message box: score ring, grade, the four dimensions,
+  best score / "new record", speakers note, a phrase strip coloured by
+  phrase score (click = sing from there), "what went well", "what to work
+  on", and up to 6 problem places with the reason and a "Перепеть" button
+  (seek 3 s before the phrase and start a take; notes before it are not
+  traversed, so they are not scored).  The old tables stay behind
+  "Таблица нот".  Words come from singer/scoring/critique.py (Qt-free):
+  nothing re-scored, only NoteScore/NoteAlignment/PhraseScore read and
+  ranked by lost weighted points.  Reasons per phrase, in order: not heard
+  / late entry, far off (voice present but beyond the aligner's 50-cent
+  tolerance — the scorer gives those 0 like silence; the critique measures
+  the voiced frames to say how far), flat / sharp (median >= 25 c, worst
+  word named), melody wandering, unstable, short / long notes, off the
+  note times.  A phrase is a problem below 70 OR with pitch < 60 (a
+  45-cent-flat phrase keeps ~77 on time and length).  General tips: many
+  missed notes, far-off notes, overall bias, flat high notes, cut phrase
+  endings, late entries, octave shift (not penalised).  Tests:
+  test_critique.py (13, incl. real-engine flat and far-off singers),
+  test_results_page.py (2).  Mutation checks: far rule off, pitch-weak
+  qualification off, missed threshold 0.9 -> tests fail.
+  tools/shot_results.py: offscreen PNG with an invented take.
+  Observation for the user (not changed, a scoring decision): a note sung
+  > 50 c off for its whole length scores 0, exactly like silence.
+- Session log 2026-09-27 — "Текущая нота" read one octave too high against
+  an online tuner (G#2 sung, card said G#3; F#2/F#3, A2/A3, B4/B5).  The
+  card showed the ball's FOLDED pitch (display fold 21B moves an
+  octave-low voice up to the chart's octave).  PianoRoll.readout() now
+  returns the real sung midi; the cents stay the ball's (folded — an
+  octave is not an error; scoring forgives it per phrase too).  Test
+  test_readout_matches_the_ball: sung 57.3 for a raw A3+30c under an A4
+  note (was 69.3).
+- Session log 2026-09-26, part 2 — audit after stage 2 (user: "scores
+  wrong, the ball sometimes strange").  Root cause was not the design but
+  the seek support of 2026-09-25: LiveSession.push_block GUESSED a seek
+  whenever the song position and the sample clock disagreed by > 250 ms.
+  That also fired (a) on a worker stall — a GUI paint or live score holding
+  the GIL lets mic blocks pile up, they are read in a burst and all stamped
+  with the read-time position, first late, then early — and (b) on pause
+  (the new big button pauses mid-take; the song clock freezes, the guess
+  re-anchored every 250 ms).  Each false seek made frames jump ahead, then
+  back; the stretch after the jump became practice (neither painted nor
+  scored) and the ball was reset.  Fix: no guessing.  The take clock is the
+  sample count, anchored once; the window calls LiveSession.hold() before
+  the song stops (pause, seek, output change) — mic blocks are dropped —
+  and release() when it moves again; the take re-anchors at the first
+  block where the song clock has started moving (a restarted output
+  reports its start position for one output latency).  A resume at the
+  same place continues the coverage segment (frames not re-emitted,
+  phrase buffer kept).  The window no longer drops queued frames on seek,
+  so its TakeCoverage sees exactly the engine's frame sequence.  Also:
+  PianoRoll.readout() (10 Hz note card) mutated the ball's octave
+  hysteresis between paints; now side-effect-free (commit=False).
+  Tests: test_worker_stall_is_not_a_seek, test_pause_mid_take_changes_nothing,
+  test_seek_and_pause_tell_the_take_instead_of_guessing, readout no-mutation
+  assert; seek tests call hold/release.  Mutation checks: old heuristic back
+  -> stall test fails; hold not dropping -> pause test fails; readout
+  committing -> octave test fails.
+- Session log 2026-09-26, part 1 — UI stage 2: the song screen as in the
+  user's mockup + microphone choice.
+  Song screen (main_window._build_song_screen): header (round back button,
+  "Artist — Title", "Минус • Наушники", green SeekBar with click/drag seek,
+  time, "★ score / 100" pill, headphones/speakers pill, gear menu:
+  listen without singing, stop, last results, latency calibration); roll;
+  bottom panel card (ScoreRing, current note + target + cents, hit % and
+  stability % with bars, big round ▶/❚❚ — starts the take, then pauses /
+  resumes the music —, ■ finish and score, microphone menu); speakers
+  warning pill; status line.  The old buttons/slider/tiles stay as hidden
+  objects (transport and tests drive them); the panel mirrors them
+  (_show_panel_numbers from _apply_live_score, _update_song_header per
+  tick, note card at ~10 Hz).  Roll look: navy gradient, grid and labels on
+  natural notes (sharps only if active / room), rounded neon notes with a
+  glow (blue normal, gold golden, orange rap/freestyle), thin cursor at
+  45 %, 6 s window, 18-semitone minimum span, glowing ball (radial
+  gradients) with a smooth trail line, lyrics word by word with a
+  progress underline per word (lyrics.phrase_words / word_progress, sung
+  words green, the sounding one wiped).
+  Microphone: audio.input.list_input_devices (default host API — the one
+  takes always used, so 48 kHz opens on every choice) and
+  resolve_input_device (by name; MME's 31-char cut; unplugged -> default);
+  remembered in settings.json "input_device"; menu on the song screen,
+  combo on the home screen; passed to start_live(audio_config={"device"})
+  and to the calibration lookup (which now reads the device name from the
+  dict sounddevice returns).
+  tools/shot_song.py renders the song screen offscreen for review.
+  Tests: test_input_devices (3), test_song_widgets (3), word_progress (1),
+  roll readout (1).
+- Session log 2026-09-25, part 3 — user video ("Martin Luverance - Что со
+  мной"): a stretch without blocks; seeking during a take froze or spun
+  the ball.  User's rule: score by the notes already painted; a rewind
+  may re-sing (nothing breaks) but neither repaints nor re-scores.
+  (1) Seek: LiveSession timed frames by its own sample count from the
+  first block, so after a seek frames kept the old clock, and the
+  duplicate filter (time > last emitted) dropped every frame after a
+  rewind.  Now push_block re-anchors when the song position disagrees
+  with the sample clock by > 250 ms (partial superblock dropped, live k
+  continues from the phrase at the new position).  singer/take_coverage.py
+  (Qt-free, used by the engine AND the window over the same frames):
+  segments of continuous song time; a frame inside an earlier segment is
+  practice (ball only, not stored, not painted); a note counts if half of
+  it lies in an earlier pass, or in the traversed time with its window
+  closed (preview) — notes skipped by a forward seek leave the score
+  instead of counting as missed.  stop()/live_score()/closed_count use
+  it (new note_filter in _run_scoring_pipeline; offline unchanged; live ==
+  offline bitwise tests still pass).  Window: practice frames move only
+  the ball; the painted line is kept sorted (truncate_after on a rewind
+  into unsung time); display filters and the ball restart at the jump;
+  queued pre-seek frames are dropped on slider release.
+  (2) Blank stretch: lyrics_chart's "voiced" floor was the 40th RMS
+  percentile of the vocal track; the soft bridge (114-125 s, -26 dB)
+  fell under it, all syllables became freestyle, drawn (70,76,92) —
+  invisible on the dark roll.  Floor -> 15th percentile (intro still
+  unvoiced), freestyle colour (92,112,148).  Charts need a rebuild.
+  Tests: test_take_coverage (6, incl. engine: wrong re-singing changes no
+  score, skipped note 4 excluded, preview keeps painted notes after a
+  rewind, frame times resync), test_main_window_live (+1), lyrics soft
+  passage (+1).  Mutations (no resync, store practice, no stop filter, no
+  dedupe reset, count all, no closed rule, p40 floor) each kill a test.
+- Session log 2026-09-25, part 2 — user video ("Martin - Позову звёзды",
+  score ~13/100): a held note, the ball jumping up and down; crackles.
+  (1) Chart, not the tracker: the lyrics rebuild took pitch from YIN on
+  plus - minus.  Against UltraSinger's SwiftF0 notes: 74 % exactly -12,
+  5 % -24, the rest scattered; inside lyric lines 42 intervals >= 10
+  semitones (18 of +/-12).  UltraSinger's own chart is no better (112/445
+  intervals >= 10: SwiftF0 octave-up slips), so per-note values are not
+  copied from it.  Fix in tools/lyrics_chart.py: smooth_octaves folds a
+  syllable farther than 8 semitones from its line median by whole
+  octaves (42 -> 10 big jumps on this song); song_octave_from_reference
+  moves the whole song by octaves to UltraSinger's register (median
+  difference; cosmetic: scoring and the ball are octave-free per phrase).
+  Charts must be rebuilt (lyrics_chart.py --all; emissions are cached).
+  (2) Ball flip: with the chart note ~a tritone off, +/-0.8 semitone
+  vibrato crossed the fold boundary; ui.display_fold_hysteresis_semitones
+  1.0 -> 2.5 (test: 1.0 flips, the configured value holds one octave).
+  (3) Crackles: 4 step discontinuities in the recorded output (20.2, 22.7,
+  34.4, 35.0 s).  Suspect: part 12 drew the lyric outline with
+  QPainterPath.strokePath on every frame (two passes per line at 60 fps)
+  while holding the GIL; output blocks are 5.3 ms.  Lyrics now render from
+  cached sprites (outline + fill drawn once per text/colour, then blitted;
+  the wipe is a clip rect).  To be confirmed by the user by ear.
+- Session log 2026-09-25, part 1 — UI redesign stage 1 (user-approved
+  plan: 1 home + in-app import, 2 song screen, 3 automatic results):
+  singer/library/catalog.py — library scan (importer and pack layouts,
+  minus/plus into one entry, cover, lyrics, best score per artist+title
+  read-only from the take DB, "(плюс)" merged; service dirs .*/_*/lyrics
+  skipped); search case- and ё-insensitive.
+  singer/library/importer.py — ImportJob: steps check / separate /
+  transcribe / pitch / chart / lyrics / save with weighted progress
+  (Demucs % bar parsed); cancel kills the child process tree (taskkill /T
+  on Windows, process group elsewhere); song built in Songs/.staging and
+  moved in atomically; replaced songs go to Songs/.trash (never deleted);
+  plain Russian errors (GPU memory, FFmpeg, not audio, network, missing
+  package, disk) + raw log as details; quality fast=htdemucs,
+  accurate=htdemucs_ft (asks before the first ~300 MB weight download).
+  Cache per (audio sha256, quality) in Songs/.import_cache: UltraSinger's
+  own cache is redirected there by tools/UltraSinger/singer_import_runner.py
+  (settings.cache_override_path + --keep_cache; before, it lived in a
+  fresh output dir and was deleted every run), the finished chart + minus
+  are kept in result/, wav2vec2 emissions for the lyrics step too.  A
+  step cut off mid-write drops its own cache files (UltraSinger reuses any
+  file it finds).  Karaoke chart picked by its #MP3 being the
+  instrumental, not by file order.  LyricsUpdateJob: lyrics only, old
+  text restored on failure.  lyrics_chart.py: --cache-dir, --report,
+  --strict (exit 1 on skip/fail).
+  UI: singer/ui/theme.py (mockup palette + app stylesheet), home.py
+  (library cards: Минус/Плюс/Текст…, best score, search, headphones /
+  speakers + output device), import_dialog.py (drop zone, names from the
+  file name, lyrics paste/.txt, quality, language; steps + bar + elapsed,
+  cancel, error banner + log, "Спеть сейчас"); MainWindow = stacked home /
+  song screen, "← Библиотека", Файл → Библиотека (Ctrl+L) / Импорт
+  песни (Ctrl+I).  tools/shot_home.py renders offscreen PNGs to shots/
+  (Qt is not installable in the sandbox — Qt code linted with pyflakes,
+  checked by the user's screenshots).
+  Tests: test_library_catalog (5), test_importer (30, incl. the real
+  runner: \r splitting, cancel kills a grandchild), test_theme (3).
+  Mutations (skip dirs, plus title, take merge, ё, cache reuse, drop cache,
+  trash, cancel poll, tree kill, lyrics non-fatal, OOM text, running
+  fraction, exists check, lyrics restore, model, parser order, step
+  rename, karaoke pick) each kill a test.
+- Session log 2026-09-24, part 12 — lyrics look (user: "clearer text, blue
+  wipe along the song"):  the sung colour was white over light grey (the
+  wipe was nearly invisible) and the wipe edge was chars/total x width
+  (wrong by up to a letter in a proportional font).  Now: text drawn as a
+  cached QPainterPath (antialiased, Segoe UI/Arial, bold) with a 3 px dark
+  outline; unsung (240,243,250), sung wiped in blue (80,170,255, the note
+  colour family), next line (150,156,172); current line 24 pt (was 22).
+  Wipe edge = lyrics.sung_width_px: measured advance of the sung chars +
+  interpolated share of the sounding one (test with a fake proportional
+  font, monotonic).  Timing source unchanged (phrase_fill).  Paint code
+  not runnable in the sandbox (no Qt wheel) — checked by the user.
+- Session log 2026-09-24, part 11 — user: "no bars on some 'мой друг'".
+  Found: the line skip of part 10 also dropped lines that ARE sung, just
+  quietly / through an effect (model hears no letters): voiced vocal with
+  no notes at 42.9-43.6 s (line 9) and 76.5-94 s (lines 18-19, blips at
+  the chorus melody's pitches, 3.75 s voiced = what 2 such lines take).
+  Added voice_fill: for each run of skipped lines, if the uncovered voiced
+  vocal in its gap (after the neighbours' extended tails) is >= 0.6 x the
+  song's voiced seconds per syllable x syllables, the syllables are laid
+  in order over the voiced stretches (equal voiced share each, a piece
+  never spans a silence) and pitched from the vocal; reported as
+  "voice_only_lines" (timing approximate).  Lines with no such voice stay
+  out ("not_sung_lines").  ctc_align gained keep_lines (tried: forcing
+  line 9 into the CTC just displaced line 10 — the model never hears it).
+  Real song: lines 9, 18, 19 voice-filled, coverage 58 % -> 96 %.
+  Tests 25 (voice fill, silence never spanned, breath stays out, end to
+  end quiet line); mutations (min share 0, no silence clip, fill unused,
+  gap from words instead of tails) each kill a test.
+- Session log 2026-09-24, part 10 — lyrics_chart on the real song
+  ("Егор Натс - Мой друг"):
+  (a) PowerShell dropped Cyrillic capitals from the argument ("гор атс -
+  ой друг"): songs are now found by exact name, case-insensitive part,
+  number from --list, or the mangled form (letters in order).
+  (b) WinError 32: the npz was left open while its temp dir was removed
+  (Windows locks it) -> read with `with np.load(...)`; emissions are
+  cached in Songs/lyrics/_cache/<song>.npz (redone if an audio file is
+  newer).
+  (c) Rerun report compared the new chart with itself -> "old" now reads
+  the *.ultrasinger.bak when it exists.
+  (d) Lyrics list a chorus line more often than it is sung: the extra
+  lines were squeezed into 65-73 s and the next one stretched over the
+  74-90 s instrumental (weak lines 15-18).  CTC Viterbi now allows
+  LINE SKIPPING (jump from the blank before a line to the blank before
+  any later line, -40 log-prob per skipped line; leading/trailing too);
+  skipped lines are left out of the chart and listed in the report
+  ("not_sung_lines").  On the real song: lines 9, 18, 19 skipped, all
+  others aligned with mean char log-prob >= -3.1 (no weak lines),
+  coverage vs the UltraSinger chart 58 % -> 93 %, note time actually sung
+  55 % -> 70 %, freestyle syllables 52 -> 37.
+  Tests: 21 in test_lyrics_chart.py (+song lookup, npz closed, cache,
+  unsung middle/leading/trailing line, poorly heard line kept).
+  Mutations (no line_of, penalty 0, no end skip, subsequence off, npz not
+  closed) each kill a test.
+- Session log 2026-09-24, part 9 — charts from the user's lyrics (tool
+  ready, first real run pending on the user's machine):
+  User put 25 lyrics files in Songs/lyrics/<song folder>.txt.
+  tools/lyrics_chart.py: vocal = plus - minus (lag by xcorr); CTC char
+  posteriors from the WhisperX Russian wav2vec2 model
+  (tools/UltraSinger/ctc_emissions.py, UltraSinger venv, 20 s chunks, exact
+  per-frame times); CTC Viterbi forced alignment of the WHOLE lyrics in
+  numpy (0.7 s for 9000 frames x 1300 chars); words -> Russian syllables
+  (one vowel each, ь/ъ/й stay left, every char kept); syllable start =
+  its first char's frame, word tail extended while the vocal stays voiced
+  (stop after 120 ms silence); pitch = median YIN of the vocal, < 25 %
+  voiced -> F (freestyle); lyric lines -> chart lines; BPM 1500 (10 ms
+  beats), GAP 0; octave outliers folded; minus + plus charts written, the
+  UltraSinger originals kept once as *.ultrasinger.bak (--restore).
+  Latin/digit words (not in the model vocab) share their neighbours' gap.
+  Report per song: sung time covered by notes and note time actually
+  sung, old vs new; words timed from audio; weak lines (mean char log
+  posterior < -4).  clean_chart_pitches now skips any .txt without a
+  #TITLE header (Songs/lyrics would otherwise have been rewritten).
+  Tests tests/test_lyrics_chart.py (14): lyrics parsing, syllables, CTC
+  (known frames, repeated letters need a blank, 150-char overflow
+  regression), unalignable words, end to end on synthetic plus/minus
+  audio with synthetic emissions (right words/pitches/times, 2 lines,
+  coverage < 10 % -> > 80 %), backup kept + restore, freestyle, lyrics
+  files untouched by clean.  Mutations (int8 backtrack, blank-skip on
+  repeats, no tails, backup overwritten) each kill a test.
+- Session log 2026-09-24, part 8 — "blue blocks late or missing" (user
+  video, Егор Натс - Мой друг):
+  Measured against the vocal (plus - minus, sample-aligned: xcorr lag 0):
+  no global offset (best shift 0 ms over +/-1 s), per-phrase shifts
+  noisy and barely improve coverage -> not a timing bug.  MISSING notes:
+  voiced vocal with no chart note at 51-53, 59-60, 64, 128-131, 139, 147,
+  152, 156 s and whole gaps 48-66 / 76-89 / 136-158 s — UltraSinger
+  (WhisperX) did not transcribe those lines, so it made no notes.  Fix
+  path: rebuild charts from the user's own lyrics (forced alignment),
+  not a code change in the roll.  Also only 11 line breaks for 291
+  notes: a karaoke line stayed on screen ~16 s.
+  Fixed now: (1) singer/ui/lyrics.display_phrases — shown lines cut at
+  word starts (leading OR UltraSinger's trailing-space word gaps) at 42
+  chars or after a 1.2 s pause, never across chart phrases, '~' melisma
+  markers hidden; display only (12 phrases -> 26 shown lines on this
+  song).  (2) A bug of the reviewer's tools: charts were read keeping
+  CRLF and written with Path.write_text, which on Windows made
+  "\r\r\n" and, after a second pass, an empty line after every line
+  (found in this song's files).  clean_chart_pitches.chart_lines /
+  write_chart (split on any newline, drop blank lines, write LF with
+  newline=""), used by make_chart (header override, pitch clean, plus
+  variant); `clean_chart_pitches.py --all-songs Songs` now also repairs.
+  Verified on copies of both damaged charts: same notes/timing/headers
+  after repair, 0 CR, 0 blank lines, second pass no-op.  Tests
+  tests/test_lyrics_display.py (6).  Sandbox suite passes except the
+  same env-only failures.
+- Session log 2026-09-24, part 7 — headphones / speakers choice (user):
+  Menu "Звук": "Слушаю в наушниках" / "Слушаю через колонки" (exclusive)
+  and "Устройство вывода" (outputs of the lowest-latency host API, rebuilt
+  on open; chosen by NAME, indices change on hot-plug).  Remembered in
+  ~/.singer/settings.json (singer/ui/output_mode.py, Qt-free).  First take
+  with no choice yet asks once.  Speakers mode, before a take: graded
+  warning by track kind from the file name — "плюс"/"с вокалом"/pack
+  "текст" = with vocal (strong: the mic hears the original singer singing
+  the right notes, the score can be inflated), "минус"/"[Karaoke]" =
+  minus (mild: instruments still leak), otherwise unknown; for a
+  "X (плюс).txt" chart an "Открыть минус" button loads "X.txt".  Result
+  dialog on speakers adds "оценка приблизительная" / "недостоверна".
+  Headphones: no warnings (nothing leaks; plus and minus score alike).
+  AudioPlayer.preferred_output_name + list_output_devices +
+  _pick_output_device (missing device -> default, logged); switching
+  device mid-song re-checks the device rate and keeps the position.
+  Scoring unchanged.  Tests tests/test_output_mode.py (16): track
+  classes incl. the pack's "текст минус", minus sibling, graded warnings,
+  settings round trip + corrupt file, Qt-free, device listing (fast API,
+  outputs only), chosen / missing / default device opened.  Mutations
+  (plus checked before minus, choice ignored, plus warning dropped) each
+  kill a test.  Sandbox suite 598 passed, same 5 env-only failures + 1
+  collection error.  Not verified here: the Qt dialogs/menus themselves.
+- Session log 2026-09-24, part 6 — 21C result on the user's voice; 21D
+  NOT started (its gate failed):
+  benchmarks/20260924-175003-octave, 6 notes A2..E4 x {tishina, minus}.
+  tishina: YIN and SwiftF0 agree — octave errors 2.8 % for BOTH, conflicts
+  4 of 477 matched frames (0.84 %: YIN right 1, SwiftF0 right 3).  The
+  identical 2.8 % and the identical in-octave MAE (134.5 / 134.7 c) point
+  at the labels, not the trackers: reviewer's check of the WAVs (YIN
+  median per file) shows C3 sung as C#3 (+115 c), C4 as A#3 (-159 c),
+  E4 as A4 (+456 c); the voice also lasts only 0.5-1.25 s of each 3 s
+  take.  minus (backing from the speakers): octave errors 86.6 % YIN,
+  91.0 % SwiftF0, conflicts 21/323 (YIN 7, SwiftF0 4, both wrong 10).
+  The mic hears mostly the MUSIC: rms flat ~-40 dBFS for the whole take
+  with no voice envelope (tishina: -23..-27 dBFS voice, -72 silence), peaks
+  0.02-0.06 vs 0.10-0.21, and for C3/C4 the recording's YIN median
+  (84.2 / 84.7) equals the backing segment's own (84.4 / 84.5, a C6
+  line in the arrangement).  No tracker, hybrid or arbiter can pick the
+  singer out of that signal.
+  Decision per the 21D gate (docs/task21_realtime_ball_prompt.md): gate
+  condition 3 cannot hold and condition 2 fails on clean voice (<1 %
+  conflicts), so 21D (HPS/SHS + OctaveResolver) is not built.  The real
+  lever for singing with speakers is acoustic: headphones, or cancelling
+  the known playback signal from the mic input (the app has the exact
+  reference) — a separate task if the user wants it.  pitch.backend = yin
+  stays for scoring and display.
+- Session log 2026-09-24, part 5 — 21C tooling (measurement not run yet:
+  needs the user's recordings):
+  tools/record_notes.py: per note a 1 s harmonic reference tone, then
+  sd.rec (condition "tishina") or sd.playrec with the backing track from
+  the speakers (condition "minus": real karaoke noise = pitched music
+  leaking into the mic, not white noise); saves <note>_<cond>_<take>.wav
+  at 48 kHz float; the intended note is the ground truth.
+  tools/octave_bench.py: labels from file names or labels.csv (several
+  notes per file); audio -> 16 kHz via StreamResampler; YIN and SwiftF0
+  (skipped with a message if onnxruntime/model are missing — nothing is
+  downloaded, Req 6.6); frames within each note minus 150 ms edges,
+  voiced = f0>0 and confidence >= voicing.min_confidence.  Per condition
+  x backend: voiced, octave-error %, in-octave MAE (cents after removing
+  whole octaves), jitter (median |frame-to-frame| cents).  Conflict
+  table: YIN/SwiftF0 frames paired within 8 ms, |diff| within 50 c of
+  1200/2400 -> YIN right / SwiftF0 right / both wrong (right = nearest
+  octave to the truth is 0).  Conflict frames + 1024 samples (64 ms) of
+  audio saved to benchmarks/<ts>-octave/octave_conflicts/<cond>.npz for
+  21D.  The reference-octave fold (21B) is not a column: with the
+  intended note as truth it is right by construction, so it would prove
+  nothing.  Sandbox smoke on synthetic harmonic tones: YIN 0 % octave
+  errors clean, 50 % at white-noise SNR 5 dB (cf. 47.6 % in task 8.4).
+  Tests tests/test_octave_bench.py (17): note names, labels, pairing,
+  conflict rule, stats, end to end with a fake second backend (known
+  slip every 3rd frame), YIN-only path, labels.csv, recorder helpers.
+  Mutations (fifth counted as conflict, credit swapped, MAE not folded)
+  each kill a test.  recordings/ added to .gitignore (personal audio).
+- Session log 2026-09-24, part 4 — field check of 21A/3, then 21B:
+  User's take (Gradusy - Rezhiser, 230 s, 44.1 kHz): "Resampled song
+  44100 -> 48000 Hz (0.94 s)", "Output via Windows WASAPI (device 21)",
+  output latency 22.0 ms (was 104.5 via fallback).  lag_ms p50 ~126 at
+  the start, 107-117 mid-song, 82-100 at the end, p95 <= 160 throughout;
+  no linear growth (the 0.39 % drift is gone).  Residual ~-0.2 ms/s is
+  consistent with the mic and output clocks differing by ~200 ppm (two
+  devices); ~40 ms over a song, left as is.  queued 0..9, no catch-up.
+  21B done (docs/task21_realtime_ball_prompt.md): singer/ui/octave_fold.py
+  (Qt-free, no singer.scoring): reference = note at the frame's own time;
+  in a gap / unpitched syllable inside a phrase the nearest pitched note
+  of that phrase; outside phrases None (old k_phrase path).  Fold =
+  whole octaves toward the reference, hysteresis
+  ui.display_fold_hysteresis_semitones (1.0) against tritone flip-flop.
+  PianoRoll: _ball_display (height + colour from the folded pitch),
+  _tail_display (dot by dot, same hysteresis along the trail),
+  _line_error_cents (live-line colour octave-blind); flag
+  ui.display_octave_fold (true; false = previous view exactly).  Scoring,
+  raw f0, engine untouched.  Tests tests/test_octave_fold.py (16): cents
+  kept, octaves removed both ways, a semitone off stays 100 c, tritone
+  hysteresis, reference rules, ball/trail/line with fold on and off.
+  Mutations: no hysteresis -> 1 fails; phrase_at "next phrase" leak -> 2;
+  no fold in gaps -> 3; unfolded colour -> 2.  Sandbox suite 564 passed,
+  same 5 env-only failures + 1 collection error.
+- Session log 2026-09-24, part 3 — output at the device rate (live item 3):
+  Field log: 44.1 kHz MP3, WASAPI refused ("Invalid sample rate
+  [PaErrorCode -9997]"), fallback to the PortAudio default device, output
+  latency 104.5 ms.  AudioPlayer now converts the decoded song once to the
+  device mix rate (sd.query_devices(dev)["default_samplerate"]) at load
+  (re-checked in play(), no-op when equal), so the preferred host API
+  opens first try.  resample_audio: numpy FFT (band-limited), one pass,
+  exact ratio, output length round(n * out/in), 7-smooth padded sizes
+  (147 s stereo ~1.6 s, 5 min ~2.8 s in the sandbox); no scipy (CPython
+  3.13.0 import crash, see input.py).  Clock rebuilt at the new rate and
+  reset to the same ms.  source_samplerate kept for the status label.
+  Tests (tests/test_player_rate.py): exact length on a 147 s song, sine
+  error < 1e-4, channels independent, WASAPI opened as [(9, 48000)] with
+  no fallback (and the fake reproduces the field fallback without the
+  conversion), seek position kept (frame_index 30*48000), and end to end
+  through the real output callback in 256-frame blocks: 59 one-sample
+  clicks, one per song second, each at k*48000 +/- 1 device frames after
+  60 s; frames_written exact.  Mutation (per-block rounding resampler)
+  -> 3 fail.  Sandbox suite: 548 passed, same 5 env-only failures + 1
+  collection error.  Not verified here: real WASAPI on the user's device
+  (expect "Output via Windows WASAPI" and a lower latency in the log).
+  PROJECT RULE (user, 2026-09-24): no independent per-block rounding of
+  sample counts in streaming resampling; the timeline must stay
+  continuous for the whole take (docs/AGENT_ONBOARDING.md, traps).
+- Session log 2026-09-24, part 2 — live drift (found in the user's 21A run):
+  Real take log: lag_ms p50 grew linearly 44 -> ~360 ms over ~80 s
+  (~3.95 ms/s) with queued 0..6 — not the queue.  Cause:
+  InputStream._resample rounded n_out per block: blocksize 256 at 48 kHz
+  -> 85 instead of 85.33 samples, so 0.39 % of the 16 kHz stream was lost.
+  Engine frame times come from the sample count, so they fell 3.9 ms/s
+  behind the song (~0.7 s by the end of a 3-min song, far past the
+  150 ms alignment window — this also hurt SCORING late in every live
+  take, not just the ball), and pitch read ~+7 cents sharp (a skipped
+  input sample every block shortens the period).  Blocksize 512 (xrun
+  escalation) had the opposite error (+2 ms/s, -3 c).  All older tests
+  used blocksize 480, a multiple of 3, which hid it.  Fix: StreamResampler
+  (input.py) — one global output grid since reset, one sample of history
+  across blocks.  Repro (10 s, 440 Hz): 256 -> -39.1 ms, +7.39 c before;
+  0.0 ms, +0.42 c after (0.42 = YIN itself, same as blocksize 480).
+  Tests (test_input.py): exact length for 256/480/512/333, blockwise ==
+  one-shot, YIN <= 1 c at 256/512, reset.  Mutation (old per-block
+  rounding) -> 6 fail.  Sandbox suite: 540 passed, same 5 env-only
+  failures + 1 collection error as before.
+- Session log 2026-09-24 — task 21A voice->ball delay (docs/task21_realtime_ball_prompt.md;
+  done by the reviewer directly at the user's request, tests run in a
+  sandbox — see "Not verified here" below):
+  Cause: LiveSession pitched audio in superblocks of max(16000, 4*1024)
+  samples = 1 s @ 16 kHz, so frames left the engine ~0.93 s after being
+  sung; the ball (drawn at the cursor x) showed pitch from ~1 s ago.  The
+  reason for 16000 was not found in tasks.md/design.md (git history not
+  checked — no shell on the device from the reviewer's side).  Fix: new
+  config section `live`: superblock_samples 2048 (floor frame_len+hop).
+  Frame grid is chunk-independent (hop-aligned overlap + exact-time
+  dedupe), so frames, k and scores do not move.  Engine delivery lag
+  (audio pushed -> newest frame forwarded, 5 ms blocks, perfect take):
+  16000 p50 438 / p95 798 / max 838 ms; 4096 128/216/223; 2048 63/93/93;
+  1184 (floor) 38/43/43; total 98.3266 identical for all.  YIN cost
+  measured 0.75 ms per 2048-sample call (~16 calls/s).
+  Also fixed a defect introduced 2026-09-16 (reviewer's paced drain): no
+  catch-up, so after a GUI stall the backlog replayed in real time and
+  the ball trailed by the stall forever.  Now LiveDrainPacer
+  (singer/ui/smoothing.py, Qt-free): 16.7 ms / 10 ms per tick with
+  fractional carry, no credit banking, excess over
+  live.max_display_backlog_ms (150) pushed through the normal path in one
+  tick.  _drain_live_queue(flush=True) for offscreen tools (4 tools
+  updated).  Readout: LagMeter p50/p95/p99 of (song clock - ball's newest
+  shown frame) appended to the per-second "live flow" log line.
+  Tests: test_live.py (live==offline per size x4, identical sink across
+  sizes, default delivery <= 120 ms, 16000 >= 700 ms documents the bug),
+  test_smoothing.py (pace, no banking, stall catch-up, steady state never
+  catches up, LagMeter), test_main_window_live.py (drain pace, stall,
+  flush, newest-frame tracking, lag in log line).  Mutations: revert to
+  16000 -> delivery test fails; drop catch-up -> stall test fails; bank
+  credit -> 3 pacer tests fail.  Sandbox suite (PySide6 import-only stub,
+  soundfile via scipy): 531 passed; the same 5 env-only failures + 1
+  collection error as before the change (Qt colours, removed chart
+  fixtures, hypothesis/backends missing).
+  Not verified here: the real-Qt tests and the live readout on the
+  user's machine — run pytest on Windows and read `lag_ms p95` in the
+  Singer-debug.bat console while singing.  Acceptance target: p95 <= 250.
 - Session log 2026-09-11, part 13 — task 19 live k_phrase:
   LiveSession tracks phrases with the same PhraseOctaveNormalizer the
   scorer uses (single factory _make_phrase_normalizer, chart order, so

@@ -146,7 +146,9 @@ def test_output_latency_from_config_roundtrip(tmp_path, monkeypatch):
     )
     cfg = tmp_path / "default.yaml"
     cfg.write_text(yaml_text, encoding="utf-8")
-    monkeypatch.setattr(mw, "_load_audio_params", lambda: (48000, 256, "low"))
+    # the helpers live in singer.ui.window.support since the window split
+    from singer.ui.window import support
+    monkeypatch.setattr(support, "_load_audio_params", lambda: (48000, 256, "low"))
     got = mw._load_output_latency()
     assert got == "low"
 
@@ -263,3 +265,193 @@ def test_live_flow_line_reports_four_counters():
         "live flow: arrived=10 voiced=7 in_window=5 segments=2 "
         "ball=69.0..72.0x7 drop=0.00"
     )
+
+
+# ---------------------------------------------------------------------------
+# Task 21A — queue drain uses the pacer; flow log carries the delay readout
+# ---------------------------------------------------------------------------
+
+def _drain_stub(max_backlog_ms: float = 150.0):
+    import queue as _queue
+    from singer.ui.smoothing import LiveDrainPacer
+
+    shown: list[float] = []
+    ns = types.SimpleNamespace(
+        _live_queue=_queue.Queue(),
+        _drain_pacer=LiveDrainPacer(
+            hop_ms=10.0, tick_ms=1000.0 / mw.REFRESH_HZ,
+            max_backlog_ms=max_backlog_ms),
+    )
+    ns.on_live_frame = lambda t, f, v, k: shown.append(t)
+    return ns, shown
+
+
+def test_drain_releases_a_burst_gradually():
+    """A 6-frame burst is not shown in one tick (that was the teleport)."""
+    ns, shown = _drain_stub()
+    for i in range(6):
+        ns._live_queue.put((1000.0 + 10.0 * i, 440.0, True, 0))
+    mw.MainWindow._drain_live_queue(ns)
+    assert 1 <= len(shown) <= 2
+    assert shown == sorted(shown), "frames must stay in time order"
+
+
+def test_drain_catches_up_after_stall():
+    """200 queued frames (a 2 s GUI stall) -> backlog back to the bound."""
+    ns, shown = _drain_stub(max_backlog_ms=150.0)
+    for i in range(200):
+        ns._live_queue.put((10.0 * i, 440.0, True, 0))
+    mw.MainWindow._drain_live_queue(ns)
+    assert ns._live_queue.qsize() <= 15
+    assert shown == [10.0 * i for i in range(len(shown))], "order/skips broken"
+
+
+def test_on_live_frame_tracks_newest_frame_time():
+    self_ns, _captured = _make_self_stub()
+    for t in (1000.0, 1010.0, 1020.0):
+        mw.MainWindow.on_live_frame(self_ns, t, 440.0, True, 0)
+    assert self_ns._live_newest_ms == 1020.0
+
+
+def test_live_flow_line_appends_lag_readout_when_measured():
+    import numpy as np
+    from singer.ui.smoothing import LagMeter
+
+    self_ns, _captured = _make_self_stub()
+    self_ns._live_stats = {"frames": 1, "voiced": 1}
+
+    class _BallStub:
+        def pop_span(self):
+            return (None, None, 0)
+
+        def drop_fraction(self):
+            return 1.0
+
+    class _RollStub:
+        def _segments_for_live_f0(self):
+            return (np.array([]), np.array([]), np.array([])), []
+
+    self_ns.roll = _RollStub()
+    self_ns.roll._ball = _BallStub()
+    self_ns._lag_meter = LagMeter(10)
+    for v in (100.0, 120.0, 140.0):
+        self_ns._lag_meter.add(v)
+    self_ns.display_offset_ms = 0.0
+    line = mw.MainWindow._live_flow_line(self_ns)
+    assert "lag_ms p50=120 p95=138 p99=140 n=3" in line, line
+
+
+def test_drain_flush_empties_queue_for_tools():
+    """Offscreen tools push a whole take, then flush it in one call."""
+    ns, shown = _drain_stub()
+    for i in range(300):
+        ns._live_queue.put((10.0 * i, 440.0, True, 0))
+    mw.MainWindow._drain_live_queue(ns, flush=True)
+    assert ns._live_queue.qsize() == 0 and len(shown) == 300
+
+
+def test_rewind_moves_the_ball_but_does_not_repaint():
+    """User 2026-09-25: after a rewind the ball froze or spun.  Now practice
+    frames over already sung time move the ball only; the painted line is
+    appended only for time not sung before, and the display filters restart
+    at the jump."""
+    from singer.take_coverage import TakeCoverage
+
+    painted, ball, events = [], [], []
+
+    class _Roll:
+        def append_live_frame_sorted(self, t, f0, v):
+            painted.append(t)
+
+        def update_ball_only(self, t, f0, v):
+            ball.append(t)
+
+        def new_live_segment(self):
+            events.append("segment")
+
+        def set_live_k(self, k):
+            pass
+
+    ns = types.SimpleNamespace(
+        _live_k_phrase=0, _median_filter=MedianFilter5(), _live_stats=None,
+        _display_corrector=None, _display_pending=None, _live_newest_ms=None,
+        _take_cov=TakeCoverage(), roll=_Roll())
+    for i in range(300):                      # 0 .. 2990 sung
+        mw.MainWindow.on_live_frame(ns, i * 10.0, 440.0, True, 0)
+    for i in range(100, 400):                 # rewound to 1000, sung to 3990
+        mw.MainWindow.on_live_frame(ns, i * 10.0, 330.0, True, 0)
+    assert events == ["segment"]
+    assert len(painted) == 300 + 100          # 3000..3990 is new time
+    assert min(painted[300:]) >= 3000.0
+    assert len(ball) == 200 and min(ball) == 1000.0
+
+
+def test_seek_and_pause_tell_the_take_instead_of_guessing():
+    """2026-09-26: the engine no longer guesses seeks from clock mismatch
+    (worker stalls looked like seeks).  The window holds the take before
+    the song stops and releases it when it moves again; queued frames are
+    kept so the window and the engine see the same frame sequence."""
+    calls = []
+
+    class _Session:
+        def hold(self):
+            calls.append("hold")
+
+        def release(self):
+            calls.append("release")
+
+    class _Player:
+        is_loaded = True
+        is_playing = True
+
+        def seek(self, ms):
+            calls.append(("seek", ms))
+
+        def pause(self):
+            calls.append("pause")
+            self.is_playing = False
+
+        def play(self):
+            calls.append("play")
+            self.is_playing = True
+
+    import queue as _q
+    ns = types.SimpleNamespace(
+        player=_Player(), _live_session=_Session(), _live_queue=_q.Queue(),
+        _lag_meter=types.SimpleNamespace(pop_summary=lambda: None))
+    ns._live_hold = lambda: mw.MainWindow._live_hold(ns)
+    ns._live_release = lambda: mw.MainWindow._live_release(ns)
+    ns._live_queue.put((1.0, 440.0, True, 0))
+    mw.MainWindow._seek_to_ms(ns, 5000.0)
+    assert calls == ["hold", ("seek", 5000.0), "release"]
+    assert ns._live_queue.qsize() == 1
+    calls.clear()
+    mw.MainWindow._big_button_clicked(ns)          # pause
+    mw.MainWindow._big_button_clicked(ns)          # resume
+    assert calls == ["hold", "pause", "play", "release"]
+
+
+def test_level_change_is_saved_and_recolours_the_roll():
+    """2026-09-27: the level is remembered, the roll colour bands follow it,
+    a running take keeps its own level (the next one gets the new)."""
+    from singer.config.store import ConfigStore
+
+    saved, bands = [], []
+    cfg = ConfigStore().default
+    ns = types.SimpleNamespace(
+        _levels_cfg=cfg, _level="amateur", _settings={}, _level_actions={},
+        _live_session=object(), home=None,
+        roll=types.SimpleNamespace(set_colour_bands=lambda *b: bands.append(b)),
+        status=types.SimpleNamespace(setText=lambda t: saved.append(("status", t))),
+        _update_mode_widgets=lambda: None)
+    ns._save_settings = lambda: saved.append(("saved", dict(ns._settings)))
+    mw.MainWindow._set_level(ns, "pro")
+    assert ns._level == "pro" and ns._settings["level"] == "pro"
+    assert ("saved", {"level": "pro"}) in saved
+    assert bands == [(20.0, 50.0, 20.0)]
+    assert any("со следующего исполнения" in t for k, t in saved if k == "status")
+    mw.MainWindow._set_level(ns, "amateur")
+    assert bands[-1] == (30.0, 100.0, 30.0)
+    n = len(saved)
+    mw.MainWindow._set_level(ns, "amateur")          # same level: nothing happens
+    assert len(saved) == n

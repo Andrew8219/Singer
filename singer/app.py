@@ -14,7 +14,10 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
     from singer.ui.main_window import MainWindow
 
+    from singer.ui import theme
+
     app = QApplication(sys.argv)
+    app.setStyleSheet(theme.stylesheet())
     window = MainWindow()
     if argv:
         window.load_chart(Path(argv[0]))

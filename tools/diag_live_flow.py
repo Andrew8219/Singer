@@ -86,7 +86,7 @@ def _run(label: str, window: MainWindow, chart, wav: Path, tmp: Path) -> None:
             samples, t0 = per_second[idx]
             session.push_block(samples, t0)
             idx += 1
-        window._drain_live_queue()
+        window._drain_live_queue(flush=True)
         window.roll.set_position(float(s * 1000))
         print(f"t={s:2d}s {window._live_flow_line()}")
     result = session.stop()

@@ -24,8 +24,11 @@ freeze fix stays fixed.
 
 from __future__ import annotations
 
+import math
+
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from singer.chart.model import Phrase
 
@@ -37,6 +40,61 @@ LEAD_IN_MS = 400.0
 LINE_FONT_PT = 22
 LINE_FONT_MIN_PT = 14
 NEXT_FONT_PT = 16
+
+# Display line splitting (2026-09-24).  Auto-generated charts (UltraSinger)
+# put 20-60 syllables in one phrase — a whole verse — so the karaoke line
+# stayed the same for 15-20 s.  A shown line now ends at a word start once
+# it would pass this many characters, or after a pause this long.
+DISPLAY_MAX_CHARS = 42
+DISPLAY_BREAK_GAP_MS = 1200.0
+
+
+def clean_syllable(text: str) -> str:
+    """Syllable as shown: without the '~' melisma/continuation marker.
+
+    UltraSinger writes '~' for a note that holds or bends the previous
+    syllable ("Го~~ри" = "Го", "~", "~", "ри"); UltraStar itself also uses
+    it that way.  It is timing, not text — the line should read "Гори".
+    """
+    return text.replace("~", "")
+
+
+def display_phrases(
+    phrases: Sequence[Phrase],
+    max_chars: int = DISPLAY_MAX_CHARS,
+    break_gap_ms: float = DISPLAY_BREAK_GAP_MS,
+) -> list[Phrase]:
+    """Lines to SHOW: '~' removed, over-long phrases cut at word starts.
+
+    Display only — the chart phrases (and the scorer's phrase windows and
+    octave normalizer) are untouched.  A cut happens only where a new word
+    starts (a syllable with a leading space), so words are never split;
+    lines never merge across chart phrases.  Notes keep their timing, so
+    phrase_fill still follows the singing syllable by syllable.
+    """
+    out: list[Phrase] = []
+    for p in phrases:
+        cur: list = []
+        chars = 0
+        for n in p.notes:
+            cn = replace(n, text=clean_syllable(n.text))
+            # UltraStar marks the word gap as a LEADING space (Req 1.5);
+            # UltraSinger writes it as a TRAILING space on the previous
+            # syllable.  Either way a new word starts here.
+            word_start = cn.text.startswith(" ") or bool(cur and cur[-1].text.endswith(" "))
+            if cur and word_start:
+                gap = n.start_ms - cur[-1].end_ms
+                if chars + len(cn.text) > max_chars or gap >= break_gap_ms:
+                    out.append(Phrase(notes=cur, start_ms=cur[0].start_ms,
+                                      end_ms=cur[-1].end_ms))
+                    cur, chars = [], 0
+            if not cur and cn.text.startswith(" "):
+                cn = replace(cn, text=cn.text.lstrip(" "))
+            cur.append(cn)
+            chars += len(cn.text)
+        if cur:
+            out.append(Phrase(notes=cur, start_ms=cur[0].start_ms, end_ms=cur[-1].end_ms))
+    return out
 
 
 def lyric_lines(
@@ -72,6 +130,62 @@ def lyric_lines(
     return scored[cur], scored[following] if following < len(scored) else None
 
 
+#: A finished line stays in its slot this long, so the wipe is seen to end.
+SLOT_HOLD_MS = 300.0
+#: After a pause this long the next line gets a 3-2-1 countdown.
+COUNTDOWN_GAP_MS = 3000.0
+COUNTDOWN_MS = 3000.0
+
+
+def karaoke_slots(
+    phrases: Sequence[Phrase], now_ms: float, hold_ms: float = SLOT_HOLD_MS,
+) -> tuple[Phrase | None, Phrase | None, int | None, int | None]:
+    """Classic two-row karaoke (user 2026-09-27: "the text should be visible
+    in two rows in advance, to follow it and get ready").
+
+    Returns ``(top, bottom, active_slot, active_index)``.  Line ``i`` always
+    lives in slot ``i % 2`` (0 = top, 1 = bottom), so a line never jumps
+    between rows.  The *active* line is the first one not yet finished
+    (end + ``hold_ms`` still ahead) — being sung, or the next to sing;
+    the other slot shows the line after it.  When the active line ends,
+    its row is refilled with the line after next: the upcoming line is
+    readable a whole line ahead, and during an instrumental break both
+    rows already show what comes next.  After the last line both slots
+    keep the final two lines, nothing active.
+    """
+    scored = [p for p in phrases if p.text.strip()]
+    if not scored:
+        return None, None, None, None
+    c = next((i for i, p in enumerate(scored) if p.end_ms + hold_ms > now_ms), None)
+    if c is None:                       # song over: the last lines stay
+        last = len(scored) - 1
+        pair = {last % 2: scored[last]}
+        if last >= 1:
+            pair[(last - 1) % 2] = scored[last - 1]
+        return pair.get(0), pair.get(1), None, None
+    slots: dict[int, Phrase] = {c % 2: scored[c]}
+    if c + 1 < len(scored):
+        slots[(c + 1) % 2] = scored[c + 1]
+    return slots.get(0), slots.get(1), c % 2, c
+
+
+def countdown(phrases: Sequence[Phrase], index: int | None, now_ms: float,
+              gap_ms: float = COUNTDOWN_GAP_MS, span_ms: float = COUNTDOWN_MS) -> int:
+    """Dots of the 3-2-1 countdown before line ``index`` (0 = none).
+
+    Only after a pause of ``gap_ms`` or more (or before the first line),
+    during the last ``span_ms`` before the line starts."""
+    scored = [p for p in phrases if p.text.strip()]
+    if index is None or not 0 <= index < len(scored):
+        return 0
+    start = scored[index].start_ms
+    prev_end = scored[index - 1].end_ms if index > 0 else float("-inf")
+    left = start - now_ms
+    if start - prev_end < gap_ms or left <= 0 or left > span_ms:
+        return 0
+    return min(3, int(math.ceil(left / (span_ms / 3.0))))
+
+
 def phrase_fill(phrase: Phrase, now_ms: float) -> float:
     """Fraction of the line's characters already sung, in ``[0.0, 1.0]``.
 
@@ -103,6 +217,59 @@ def phrase_fill(phrase: Phrase, now_ms: float) -> float:
             break
     return min(1.0, max(0.0, sung / total))
 
+
+
+def phrase_words(phrase: Phrase) -> list[tuple[str, list]]:
+    """The line as words: ``[(word text, its notes)]``, spaces stripped.
+
+    A word starts at a syllable with a leading space (UltraStar, Req 1.5)
+    or after one with a trailing space (UltraSinger); notes without text
+    (pure timing) stay with the word they belong to.
+    """
+    words: list[tuple[str, list]] = []
+    for n in phrase.notes:
+        text = n.text
+        starts = text.startswith(" ") or (words and words[-1][0].endswith(" "))
+        if not words or (starts and text.strip()):
+            words.append([text, [n]])
+        else:
+            words[-1][0] += text
+            words[-1][1].append(n)
+    return [(w.strip(), notes) for w, notes in words if w.strip()]
+
+
+def word_progress(phrase: Phrase, now_ms: float) -> list[tuple[str, float]]:
+    """``[(word, fill 0..1)]`` for the song screen's per-word underline.
+
+    Same rule as :func:`phrase_fill`, applied inside each word: finished
+    syllables count whole, the sounding one by elapsed time.  Monotonic in
+    ``now_ms``; a word is 1.0 once its last syllable has ended.
+    """
+    out: list[tuple[str, float]] = []
+    for word, notes in phrase_words(phrase):
+        sub = Phrase(notes=notes, start_ms=notes[0].start_ms, end_ms=notes[-1].end_ms)
+        out.append((word, phrase_fill(sub, now_ms)))
+    return out
+
+
+def sung_width_px(text: str, sung_chars: float, measure) -> float:
+    """Pixel width of the sung part of ``text`` (karaoke wipe boundary).
+
+    ``sung_chars`` counts characters (see :func:`phrase_fill`); the pixel
+    boundary is the measured advance of the whole sung characters plus the
+    interpolated share of the one being sung.  Proportional fonts make
+    "fraction of characters x line width" wrong by up to a letter or two
+    ("ш" vs "i"), so the wipe used to run ahead of or behind the voice.
+    """
+    n = len(text)
+    if n == 0 or sung_chars <= 0.0:
+        return 0.0
+    if sung_chars >= n:
+        return float(measure(text))
+    k = int(math.floor(sung_chars))
+    left = float(measure(text[:k])) if k else 0.0
+    right = float(measure(text[:k + 1]))
+    return left + (sung_chars - k) * (right - left)
 
 def split_visual_lines(text: str) -> list[str]:
     """Split a too-wide line into two visual lines at a word boundary.

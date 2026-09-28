@@ -278,3 +278,106 @@ def test_live_double_stop_raises(tmp_path):
         session.stop()
     with PerformanceDB(tmp_path / "takes.db") as db:
         assert len(db.get_last_n(10)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Task 21A — superblock size: latency goes down, results do not move.
+# ---------------------------------------------------------------------------
+
+_SIZES = (16000, 4096, 2048, 1184)  # 1184 = frame_len + hop, the floor
+
+
+def _run_live_with_size(tmp_path, size: int, *, block_samples: int = _BLOCK_SAMPLES):
+    """One perfect take through start_live with live.superblock_samples=size."""
+    import soundfile as sf
+
+    singer = SyntheticSinger.with_notes(LIVE_NOTES).perfect()
+    chart, wav = singer.render(tmp_path, stem=f"sz{size}")
+    data, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    mono = data.mean(axis=1) if data.shape[1] > 1 else data.ravel()
+    blocks = [
+        (mono[i:i + block_samples], 1000.0 * i / sr)
+        for i in range(0, len(mono), block_samples)
+    ]
+    store = ConfigStore()
+    store.default["live"]["superblock_samples"] = int(size)
+    engine = PerformanceEngine(store)
+    sink: list[tuple[float, float, bool, int]] = []
+    # (audio pushed so far in ms, newest frame time at that moment)
+    progress: list[tuple[float, float | None]] = []
+
+    class _TrackingStream(FakeStream):
+        def start(self) -> None:
+            self.started = True
+            for samples, t0 in self._blocks:
+                self._cb(samples, t0)
+                end_ms = t0 + 1000.0 * len(samples) / sr
+                progress.append((end_ms, sink[-1][0] if sink else None))
+
+    session = engine.start_live(
+        chart,
+        on_frame=lambda t, f, v, k: sink.append((t, f, v, k)),
+        stream_factory=lambda cb: _TrackingStream(blocks, cb),
+        db_path=tmp_path / f"takes{size}.db",
+        trace_dir=tmp_path / f"traces{size}",
+        keep_audio=False,
+    )
+    result = session.stop()
+    return singer, chart, wav, sink, progress, result
+
+
+@pytest.mark.parametrize("size", _SIZES)
+def test_superblock_size_keeps_live_equal_to_offline(tmp_path, size):
+    """Any superblock size: live stop() total == offline total, bitwise."""
+    singer, chart, wav, _sink, _progress, result = _run_live_with_size(tmp_path, size)
+    offline_total = singer.run_offline(wav, chart).score.score
+    assert result.score.score == offline_total, (
+        f"size={size}: live={result.score.score!r} vs offline={offline_total!r}"
+    )
+
+
+def test_superblock_size_does_not_change_frames(tmp_path):
+    """The frame grid is independent of the superblock: same frames, same k."""
+    sinks = {}
+    for size in _SIZES:
+        sub = tmp_path / str(size)
+        sub.mkdir()
+        _s, _c, _w, sink, _p, _r = _run_live_with_size(sub, size)
+        sinks[size] = sink
+    ref = sinks[16000]
+    for size, sink in sinks.items():
+        assert sink == ref, f"size={size}: forwarded frames differ from 16000"
+
+
+def _max_delivery_lag_ms(progress) -> float:
+    """Worst gap between audio pushed and the newest frame forwarded."""
+    lags = [end - newest for end, newest in progress if newest is not None]
+    assert lags, "no frame was ever forwarded"
+    return max(lags)
+
+
+def test_default_superblock_delivers_frames_within_budget(tmp_path):
+    """Default config: a sung frame reaches the sink ~0.1 s after capture.
+
+    Pushed in 5 ms blocks (the real InputStream grain).  Budget =
+    new audio per emit (60 ms at 2048) + half window (32 ms) + one hop
+    + one block, rounded up to 120 ms.  The old hardcoded 16000 measures
+    ~960 ms here — reverting it kills this test.
+    """
+    store = ConfigStore()
+    size = int(store.default["live"]["superblock_samples"])
+    _s, _c, _w, _sink, progress, _r = _run_live_with_size(
+        tmp_path, size, block_samples=80)
+    assert _max_delivery_lag_ms(progress) <= 120.0
+
+
+def test_old_superblock_had_one_second_delivery_lag(tmp_path):
+    """Documents the defect 21A fixes (and that the probe can see it).
+
+    ~0.84 s on this short take (one full 930 ms emit cycle plus the half
+    window, minus where the take ends); the bound only has to separate
+    it clearly from the 120 ms budget above.
+    """
+    _s, _c, _w, _sink, progress, _r = _run_live_with_size(
+        tmp_path, 16000, block_samples=80)
+    assert _max_delivery_lag_ms(progress) >= 700.0

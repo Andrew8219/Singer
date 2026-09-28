@@ -18,41 +18,71 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen,
+    QPixmap, QRadialGradient,
+)
 from PySide6.QtWidgets import QWidget
 
 from singer.chart.model import Chart, NoteType
 from singer.ui import lyrics
 from singer.ui.geometry import PianoRollGeometry, ViewConfig, midi_name
+from singer.ui.octave_fold import (
+    fold_to_reference,
+    folded_error_cents,
+    reference_midi_at,
+)
 
-# Colours chosen to stay legible on the dark background.
-BACKGROUND = QColor(24, 26, 32)
-GRID_LINE = QColor(40, 44, 54)
-GRID_OCTAVE = QColor(58, 64, 78)
-CURSOR = QColor(240, 84, 84)
-TEXT = QColor(206, 212, 224)
+# Song screen look (user's mockup, stage 2, 2026-09-26): deep navy,
+# neon notes with a soft glow, thin grid on natural notes only.
+BACKGROUND = QColor(7, 14, 30)
+BACKGROUND_BOTTOM = QColor(9, 20, 40)
+GRID_LINE = QColor(22, 34, 56)
+GRID_OCTAVE = QColor(34, 50, 78)
+CURSOR = QColor(120, 150, 190, 110)
+TEXT = QColor(206, 214, 230)
 TEXT_ACTIVE = QColor(255, 255, 255)
-TEXT_DIM = QColor(130, 136, 152)
+TEXT_DIM = QColor(112, 126, 152)
+# Karaoke lyrics: bright unsung text, sung part wiped in blue (the note
+# colour, a shade lighter so it reads on the dark strip), dark outline so
+# the letters stay crisp over any background.
+LYRIC_UNSUNG = QColor(150, 166, 196)
+LYRIC_SUNG = QColor(43, 227, 154)
+LYRIC_NEXT = QColor(92, 106, 134)
+LYRIC_BAR_TRACK = QColor(36, 52, 80)
+LYRIC_BAR_FILL = QColor(43, 227, 154)
+LYRIC_OUTLINE = QColor(6, 8, 14, 235)
+LYRIC_OUTLINE_PX = 3.0
+LYRIC_FONT_FAMILIES = ["Segoe UI", "Arial"]
 
 NOTE_COLOURS = {
-    NoteType.NORMAL: QColor(88, 150, 240),
-    NoteType.GOLDEN: QColor(232, 186, 78),
-    NoteType.RAP: QColor(126, 132, 148),
-    NoteType.GOLDEN_RAP: QColor(184, 158, 96),
-    NoteType.FREESTYLE: QColor(70, 76, 92),
+    NoteType.NORMAL: QColor(34, 184, 255),
+    NoteType.GOLDEN: QColor(255, 194, 61),
+    # Unpitched / not scored: orange, clearly visible (freestyle drawn
+    # near-black read as "no blocks here", user 2026-09-25).
+    NoteType.RAP: QColor(255, 122, 61),
+    NoteType.GOLDEN_RAP: QColor(255, 160, 70),
+    NoteType.FREESTYLE: QColor(255, 122, 61),
 }
+NOTE_GLOW_ALPHA = 55
 
-LYRIC_STRIP_PX = 116
+LYRIC_STRIP_PX = 150   # two karaoke rows (2026-09-27), 75 px each
 
 LYRIC_FONT_PT = 16
-LYRIC_ACTIVE_FONT_PT = 22
+LYRIC_ACTIVE_FONT_PT = 26
+LYRIC_ROW_FONT_PT = 24   # each of the two karaoke rows
 
 # Left pitch gutter: note names per semitone row so the singer sees
 # which pitches the chart uses and which row to aim at.
 GUTTER_W_PX = 56
 GUTTER_FONT_PT = 11
-GUTTER_ACTIVE_BAND = QColor(88, 150, 240, 28)
-GUTTER_STRIP = QColor(30, 32, 40)
+GUTTER_ACTIVE_BAND = QColor(34, 184, 255, 30)
+GUTTER_STRIP = QColor(7, 14, 30)
+
+
+def is_natural(midi: int) -> bool:
+    """C D E F G A B (no sharps) — the rows the calm grid shows."""
+    return int(midi) % 12 in (0, 2, 4, 5, 7, 9, 11)
 
 
 def gutter_style(
@@ -64,11 +94,11 @@ def gutter_style(
     return "used" if midi in used else "idle"
 
 # Live F0 line colours by pitch error (cents)
-COLOR_GREEN = QColor(80, 200, 80)     # < 20 cents
-COLOR_YELLOW = QColor(200, 200, 50)   # 20–50 cents
-COLOR_RED = QColor(220, 60, 60)       # ≥ 50 cents
-COLOR_BALL_IDLE = QColor(150, 156, 170)  # no active note: neutral grey
-COLOR_BALL_SILENT = QColor(8, 8, 10)  # no voice: near-black resting ball
+COLOR_GREEN = QColor(43, 227, 154)    # < 20 cents
+COLOR_YELLOW = QColor(255, 194, 61)   # 20–50 cents
+COLOR_RED = QColor(255, 84, 112)      # ≥ 50 cents
+COLOR_BALL_IDLE = QColor(150, 166, 196)  # no active note: neutral grey
+COLOR_BALL_SILENT = QColor(20, 28, 26)  # no voice: near-black resting ball
 
 # Voice ball (18.1): trail length in frames (~400 ms at the 10 ms hop),
 # fall time from the last sung pitch to the bottom, hit boundary.
@@ -77,12 +107,13 @@ COLOR_BALL_SILENT = QColor(8, 8, 10)  # no voice: near-black resting ball
 BALL_TAIL_FRAMES = 40
 BALL_FALL_MS = 300.0
 BALL_CORRECT_CENTS = 20.0
-BALL_RADIUS_PX = 8
-BALL_HALO_RADIUS_PX = 15
+BALL_RADIUS_PX = 9
+BALL_HALO_RADIUS_PX = 24
 BALL_REST_PX = 12  # bottom margin the silent ball rests above
 
 
-def ball_color_for_error(err_cents: float | None) -> tuple[QColor, bool]:
+def ball_color_for_error(err_cents: float | None,
+                         correct_cents: float = BALL_CORRECT_CENTS) -> tuple[QColor, bool]:
     """Binary hit colour for the ball: green below the boundary, red at it.
 
     ``None`` (no active note under the cursor) is neutral grey with no
@@ -91,7 +122,7 @@ def ball_color_for_error(err_cents: float | None) -> tuple[QColor, bool]:
     """
     if err_cents is None:
         return COLOR_BALL_IDLE, False
-    if abs(err_cents) < BALL_CORRECT_CENTS:
+    if abs(err_cents) < correct_cents:
         return COLOR_GREEN, True
     return COLOR_RED, True
 
@@ -117,9 +148,11 @@ class BallState:
         self.last_voiced_ms: float | None = None
         # Newest frame seen, voiced or not: the ball's age is measured
         # inside the stream (last seen minus last voiced), never against
-        # the cursor.  Frames reach the UI ~1 s late by construction (the
-        # pitch superblock), so cursor-relative age is always 1.0 in real
-        # singing and the ball would sit black at the bottom forever.
+        # the cursor.  Frames reach the UI late by construction (the
+        # pitch superblock: ~1 s before task 21A, ~0.1 s after), so a
+        # cursor-relative age would mix pipeline delay into the fall —
+        # at the old ~1 s it was always 1.0 in real singing and the ball
+        # sat black at the bottom forever.
         self.last_seen_ms: float | None = None
         # Motion window for the flow log: min/max sung midi and voiced
         # count since the last pop_span().  Answers "the ball does not
@@ -168,9 +201,11 @@ class BallState:
         """0.0 while voice flows, 1.0 once the ball has fallen down.
 
         Measured strictly inside the stream (newest frame seen minus
-        last voiced one).  The cursor runs ~1 s ahead of the frames by
-        construction, so measuring against it would pin the ball down
-        in every real take.  A ball that never sang rests at 1.0.
+        last voiced one).  The cursor runs ahead of the frames by
+        construction (~1 s before task 21A, ~0.1 s after), so measuring
+        against it mixes pipeline delay into the fall — at ~1 s it pinned
+        the ball down in every real take.  A ball that never sang rests
+        at 1.0.
         """
         if self.last_voiced_ms is None or self.last_seen_ms is None:
             return 1.0
@@ -268,6 +303,15 @@ class LiveTrace:
     def clear(self) -> None:
         self._n = 0
 
+    def truncate_after(self, song_time_ms: float) -> None:
+        """Drop frames at or after ``song_time_ms`` (keeps times sorted).
+
+        A take rewound into a stretch it never sang (after a forward
+        seek) appends earlier times than the newest one; the display
+        history beyond that point is dropped so bisect stays valid.
+        """
+        self._n = bisect_left(self._t, float(song_time_ms), 0, self._n)
+
     @property
     def times(self) -> np.ndarray:
         """Live portion of the time axis (non-decreasing)."""
@@ -362,7 +406,9 @@ class PianoRoll(QWidget):
     """Renders notes scrolling past a fixed cursor."""
 
     def __init__(self, parent: QWidget | None = None, config: ViewConfig | None = None,
-                 *, hop_ms: float = 10.0, live_gap_hops: int = 3):
+                 *, hop_ms: float = 10.0, live_gap_hops: int = 3,
+                 display_octave_fold: bool = True,
+                 fold_hysteresis_semitones: float = 1.0):
         super().__init__(parent)
         self.setMinimumSize(640, 320)
         self.setAutoFillBackground(False)
@@ -372,6 +418,8 @@ class PianoRoll(QWidget):
         self._font = QFont()
         self._font.setPointSize(11)
         self._line_fonts: dict[tuple[int, bool], QFont] = {}
+        self._text_paths: dict[tuple[str, int, bool], QPainterPath] = {}
+        self._text_sprites: dict[tuple, tuple[QPixmap, float]] = {}
         # Display-only history: bounded ring (full trace lives in LiveSession).
         self._live = LiveTrace(keep_ms=LIVE_KEEP_MS, hop_ms=hop_ms)
         self._ball = BallState()
@@ -383,11 +431,28 @@ class PianoRoll(QWidget):
         # (ui.live_gap_hops), never in hard-coded ms.
         self._hop_ms = float(hop_ms)
         self._live_gap_hops = int(live_gap_hops)
+        # Task 21B: draw the sung pitch folded by whole octaves toward the
+        # expected note (ui.display_octave_fold).  Display only — see
+        # singer/ui/octave_fold.py.  _ball_shift is the ball's current
+        # octave choice, kept for hysteresis between paints.
+        self._fold = bool(display_octave_fold)
+        self._fold_hyst = float(fold_hysteresis_semitones)
+        self._ball_shift: int | None = None
+        # Colour bands (green, yellow, ball-hit) in cents — per difficulty
+        # level (config levels.<id>.display); display only, never scoring.
+        self._bands: tuple[float, float, float] = (20.0, 50.0, BALL_CORRECT_CENTS)
 
     # ---- state ---------------------------------------------------------
 
+    def set_colour_bands(self, green_cents: float, yellow_cents: float,
+                         ball_cents: float) -> None:
+        self._bands = (float(green_cents), float(yellow_cents), float(ball_cents))
+        self.update()
+
     def set_chart(self, chart: Chart) -> None:
         self._geometry = PianoRollGeometry(chart, self._config)
+        # Shown lyric lines: '~' removed, verse-long phrases cut (display only).
+        self._lyric_phrases = lyrics.display_phrases(self._geometry.phrases)
         self._used_midis = frozenset(
             n.midi for p in chart.phrases for n in p.notes if n.is_pitched
         )
@@ -408,6 +473,51 @@ class PianoRoll(QWidget):
         # scoring data); one deque append, still O(1).
         self._ball.update(float(song_time_ms), float(f0_hz), bool(voiced))
 
+    def update_ball_only(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
+        """Practice frame (rewound over already sung notes): the ball
+        moves, the painted line is left as it was."""
+        self._ball.update(float(song_time_ms), float(f0_hz), bool(voiced))
+
+    def new_live_segment(self) -> None:
+        """The take jumped (seek): fresh ball, ball trail and octave
+        choice.  The painted line stays — a rewind must not erase it."""
+        self._ball.reset()
+        self._ball_shift = None
+
+    def append_live_frame_sorted(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
+        """append_live_frame that keeps the history sorted after a seek."""
+        times = self._live.times
+        if len(times) and song_time_ms < float(times[-1]):
+            self._live.truncate_after(song_time_ms)
+        self.append_live_frame(song_time_ms, f0_hz, voiced)
+
+    def readout(self) -> tuple[float | None, int | None, float | None]:
+        """(sung midi, target note midi, error in cents) for the song
+        screen's "Текущая нота" card; Qt-free.
+
+        Sung midi is the real, unfolded pitch; the error is the ball's
+        (folded, against the note at the ball's own time); nothing while
+        the ball rests.
+        """
+        geo = self._geometry
+        if geo is None:
+            return None, None, None
+        t = self._ball.last_seen_ms if self._ball.last_seen_ms is not None else self._now_ms
+        note = geo.active_note(float(t))
+        target = int(note.midi) if note is not None and note.is_pitched else None
+        if self._ball.drop_fraction() >= 1.0:
+            return None, target, None
+        # commit=False: a readout must not move the ball's octave choice —
+        # only paint does (the hysteresis state belongs to the picture).
+        _drawn, err = self._ball_display(geo, commit=False)
+        # The card names the note actually sung (a tuner's answer), not the
+        # folded height the ball is drawn at: the fold moves an octave-low
+        # voice up to the chart's octave for the picture only, and showing
+        # it here made every note read one octave too high (user,
+        # 2026-09-27, checked against an online tuner).  The cents stay
+        # judged against the folded pitch: an octave is not an error.
+        return self._ball.midi, target, err
+
     def set_live_k(self, k_phrase: int) -> None:
         """Update the octave reference for line colouring (no repaint)."""
         self._k_phrase = int(k_phrase)
@@ -425,6 +535,7 @@ class PianoRoll(QWidget):
         """
         self._live.clear()
         self._ball.reset()
+        self._ball_shift = None
         for lf in frames:
             self._live.append(lf.song_time_ms, lf.f0_hz, lf.voiced)
             self._ball.update(lf.song_time_ms, lf.f0_hz, lf.voiced)
@@ -440,6 +551,63 @@ class PianoRoll(QWidget):
         """Expected F0 for a note at midi, adjusted by k_phrase."""
         return 440.0 * (2.0 ** ((note_midi + self._k_phrase - 69) / 12.0))
 
+    def _ball_display(self, geo, commit: bool = True) -> tuple[float | None, float | None]:
+        """(midi to draw, error in cents or None) for the voice ball.
+
+        Qt-free on purpose (unit-tested with a stub).  Judged against the
+        note at the ball's own time, not the cursor's: frames reach the
+        roll after the pitch pipeline delay.  With the fold on (21B) and a
+        reference available, both height and error come from the folded
+        pitch, so an octave slip neither moves the ball an octave away nor
+        turns it red.  Otherwise the old k_phrase path, unchanged.
+        """
+        raw = self._ball.midi
+        if raw is None:
+            return None, None
+        t = self._ball.last_voiced_ms
+        note = geo.active_note(t) if t is not None else None
+        ref = reference_midi_at(geo, t) if (self._fold and t is not None) else None
+        if ref is not None:
+            midi, shift = fold_to_reference(raw, ref, self._ball_shift, self._fold_hyst)
+            if commit:
+                self._ball_shift = shift
+            if note is None or not note.is_pitched:
+                return midi, None
+            return midi, 100.0 * (midi - note.midi)
+        if commit:
+            self._ball_shift = None
+        midi = raw - self._k_phrase
+        if note is None:
+            return midi, None
+        ball_f0 = 440.0 * (2.0 ** ((raw - 69.0) / 12.0))
+        return midi, self._error_cents(ball_f0, self._expected_hz_for_note(note.midi))
+
+    def _tail_display(self, geo) -> list[tuple[float, float]]:
+        """(time, midi to draw) for the ball's trail, oldest first.
+
+        Folded dot by dot against the note at each dot's own time, with
+        the same hysteresis carried along the trail, so the trail and the
+        ball never disagree about the octave.
+        """
+        out: list[tuple[float, float]] = []
+        shift: int | None = None
+        for t, m in self._ball.tail:
+            ref = reference_midi_at(geo, t) if self._fold else None
+            if ref is None:
+                out.append((float(t), float(m) - self._k_phrase))
+                shift = None
+                continue
+            fm, shift = fold_to_reference(float(m), ref, shift, self._fold_hyst)
+            out.append((float(t), fm))
+        return out
+
+    def _line_error_cents(self, f0_hz: float, note_midi: int) -> float:
+        """Live-line colour error: octave-folded (21B) or via k_phrase."""
+        if self._fold:
+            m = 69.0 + 12.0 * math.log2(f0_hz / 440.0)
+            return folded_error_cents(m, note_midi)
+        return self._error_cents(f0_hz, self._expected_hz_for_note(note_midi))
+
     def _error_cents(self, f0_hz: float, expected_hz: float) -> float:
         """Signed pitch error in cents."""
         if f0_hz <= 0 or expected_hz <= 0:
@@ -449,9 +617,10 @@ class PianoRoll(QWidget):
     def _color_for_error(self, err_cents: float) -> QColor:
         """Map pitch error to display colour."""
         abs_err = abs(err_cents)
-        if abs_err < 20.0:
+        green, yellow, _ball = getattr(self, "_bands", (20.0, 50.0, BALL_CORRECT_CENTS))
+        if abs_err < green:
             return COLOR_GREEN
-        elif abs_err < 50.0:
+        elif abs_err < yellow:
             return COLOR_YELLOW
         else:
             return COLOR_RED
@@ -492,7 +661,10 @@ class PianoRoll(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt naming
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        painter.fillRect(self.rect(), BACKGROUND)
+        bg = QLinearGradient(0.0, 0.0, 0.0, float(self.height()))
+        bg.setColorAt(0.0, BACKGROUND)
+        bg.setColorAt(1.0, BACKGROUND_BOTTOM)
+        painter.fillRect(self.rect(), QBrush(bg))
 
         geo = self._geometry
         if geo is None:
@@ -516,13 +688,12 @@ class PianoRoll(QWidget):
         painter.end()
 
     def _draw_pitch_grid(self, painter, geo, width, height) -> None:
-        row = geo.row_height(height)
         for midi in range(geo.midi_lo, geo.midi_hi + 1):
+            if not is_natural(midi):
+                continue      # the mockup's calm grid: natural notes only
             y = geo.midi_to_y(midi, height)
             painter.setPen(QPen(GRID_OCTAVE if midi % 12 == 0 else GRID_LINE, 1))
             painter.drawLine(GUTTER_W_PX, int(y), width, int(y))
-        if row >= 9:  # only label when rows are tall enough to read
-            painter.setPen(QPen(GRID_LINE, 1))
 
     def _draw_pitch_gutter(self, painter, geo, width, height) -> None:
         """Draw left pitch gutter with note names for each semitone row."""
@@ -535,12 +706,14 @@ class PianoRoll(QWidget):
         fm = QFontMetrics(font)
         painter.setFont(font)
 
+        active = geo.active_note(self._now_ms)
+        active_midi = active.midi if active is not None else None
         for midi in range(geo.midi_lo, geo.midi_hi + 1):
+            style = gutter_style(midi, self._used_midis, active_midi)
+            if not is_natural(midi) and style != "active" and row < 16:
+                continue      # sharps only when there is room, or active
             y = geo.midi_to_y(midi, height) + fm.ascent() // 2
             name = midi_name(midi)
-            style = gutter_style(midi, self._used_midis,
-                                 geo.active_note(self._now_ms).midi
-                                 if geo.active_note(self._now_ms) else None)
 
             if style == "active":
                 painter.setPen(QPen(TEXT_ACTIVE, 1))
@@ -554,18 +727,37 @@ class PianoRoll(QWidget):
             painter.drawText(gutter_x, int(y), name)
 
     def _draw_notes(self, painter, geo, width, height) -> None:
+        """Rounded neon bars with a soft glow (mockup, stage 2).
+
+        Two cheap rounded rects per visible note (glow + body) — no
+        gradients per note, no text: the paint stays O(visible notes).
+        """
         row = geo.row_height(height)
-        note_h = max(3.0, row * 0.8)
+        note_h = max(4.0, min(row * 0.62, 14.0))
+        radius = note_h / 2.0
         active = geo.active_note(self._now_ms)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
         for note in geo.visible_notes(self._now_ms):
             x0 = geo.time_to_x(note.start_ms, self._now_ms, width) + GUTTER_W_PX
             x1 = geo.time_to_x(note.end_ms, self._now_ms, width) + GUTTER_W_PX
+            if x1 < GUTTER_W_PX:
+                continue
+            x0 = max(x0, float(GUTTER_W_PX))
             y = geo.midi_to_y(note.midi, height) - note_h / 2
             colour = NOTE_COLOURS.get(note.type, NOTE_COLOURS[NoteType.NORMAL])
-            if note is active:
-                colour = colour.lighter(150)
-            rect = QRectF(x0, y, max(2.0, x1 - x0), note_h)
-            painter.fillRect(rect, colour)
+            is_active = note is active
+            glow = QColor(colour)
+            glow.setAlpha(NOTE_GLOW_ALPHA * (2 if is_active else 1))
+            g = 5.0 if is_active else 3.0
+            w = max(note_h, x1 - x0)
+            painter.setBrush(glow)
+            painter.drawRoundedRect(QRectF(x0 - g, y - g, w + 2 * g, note_h + 2 * g),
+                                    radius + g, radius + g)
+            painter.setBrush(colour.lighter(135) if is_active else colour)
+            painter.drawRoundedRect(QRectF(x0, y, w, note_h), radius, radius)
+        painter.restore()
 
     def _draw_live_f0(self, painter, geo, width, height) -> None:
         """Draw the live F0 line with pitch-error colouring.
@@ -580,7 +772,9 @@ class PianoRoll(QWidget):
             return
 
         row = geo.row_height(height)
-        line_h = max(2.0, row * 0.3)
+        line_h = max(2.0, min(row * 0.3, 4.0))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         for lo, hi in ranges:
             pts = []
@@ -591,8 +785,7 @@ class PianoRoll(QWidget):
                 active_note = geo.active_note(float(wt[j]))
                 if active_note is None:
                     continue
-                expected_hz = self._expected_hz_for_note(active_note.midi)
-                err_cents = self._error_cents(float(wf[j]), expected_hz)
+                err_cents = self._line_error_cents(float(wf[j]), active_note.midi)
                 colour = self._color_for_error(err_cents)
                 y = geo.midi_to_y(active_note.midi, height)
                 x = geo.time_to_x(float(wt[j]), self._now_ms, width)
@@ -605,17 +798,20 @@ class PianoRoll(QWidget):
                 y0 = int(pts[i][1])
                 x1 = int(pts[i + 1][0]) + GUTTER_W_PX
                 y1 = int(pts[i + 1][1])
-                painter.setPen(QPen(pts[i][2], int(line_h)))
+                pen = QPen(pts[i][2], line_h)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(pen)
                 painter.drawLine(x0, y0, x1, y1)
             # Last segment
             if pts:
                 last = pts[-1]
-                painter.setPen(QPen(last[2], int(line_h)))
+                painter.setPen(QPen(last[2], line_h))
                 painter.drawPoint(int(last[0]) + GUTTER_W_PX, int(last[1]))
+        painter.restore()
 
     def _draw_cursor(self, painter, width, height) -> None:
         x = int(self._geometry.cursor_x(width)) + GUTTER_W_PX
-        painter.setPen(QPen(CURSOR, 2))
+        painter.setPen(QPen(CURSOR, 1))
         painter.drawLine(x, 0, x, height)
 
     def _draw_ball(self, painter, geo, width, height) -> None:
@@ -623,13 +819,14 @@ class PianoRoll(QWidget):
 
         Always visible: on the sung note while singing (green hit, red
         miss — binary), falling to a black rest at the bottom while
-        silent.  Vertical from the smoothed sung midi with the same
-        k_phrase as the line colouring.  Cost is O(trail) — never
+        silent.  Vertical from the smoothed sung midi, folded to the
+        expected note's octave (21B, _ball_display) or shifted by k_phrase
+        when the fold is off / no reference.  Cost is O(trail) — never
         O(history) — and repaints come only from the 60 Hz timer via
         set_position.
         """
         rest_y = height - BALL_REST_PX
-        midi = self._ball.display_midi(self._k_phrase)
+        midi, err = self._ball_display(geo)
         drop = self._ball.drop_fraction()
         if midi is None:
             # Never sung: black ball resting at the bottom.
@@ -639,48 +836,61 @@ class PianoRoll(QWidget):
             y = top_y + (rest_y - top_y) * drop
             if drop >= 1.0:
                 colour, glow = COLOR_BALL_SILENT, False
+            elif err is None:
+                colour, glow = COLOR_BALL_IDLE, False
             else:
-                ball_f0 = 440.0 * (2.0 ** ((self._ball.midi - 69.0) / 12.0))
-                # Hit against the note sounding at the ball's own time:
-                # the frames lag the cursor by the pitch superblock, so
-                # the cursor's note is already the next one mid-phrase.
-                ref_ms = self._ball.last_voiced_ms  # not None here (drop<1 implies voiced seen)
-                note = geo.active_note(ref_ms) if ref_ms is not None else None
-                if note is None:
-                    colour, glow = COLOR_BALL_IDLE, False
-                else:
-                    err = self._error_cents(
-                        ball_f0, self._expected_hz_for_note(note.midi))
-                    colour, glow = ball_color_for_error(err)
+                colour, glow = ball_color_for_error(
+                    err, getattr(self, "_bands", (0, 0, BALL_CORRECT_CENTS))[2])
         x = int(geo.cursor_x(width)) + GUTTER_W_PX
         y = int(y)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        tail = list(self._ball.tail)
-        n = max(len(tail), 1)
-        for k, (t, m) in enumerate(tail):
+        tail = self._tail_display(geo)
+        pts = []
+        for t, m in tail:
             tx = geo.time_to_x(float(t), self._now_ms, width) + GUTTER_W_PX
-            if tx < GUTTER_W_PX or tx > width:
-                continue
-            ty = int(geo.midi_to_y(float(m) - self._k_phrase, height))
-            dot = QColor(colour)
-            dot.setAlpha(int(140 * (k + 1) / n * (1.0 - drop)))
-            if dot.alpha() <= 0:
-                continue
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(dot)
-            painter.drawEllipse(int(tx) - 2, ty - 2, 4, 4)
+            if GUTTER_W_PX <= tx <= width:
+                pts.append((tx, geo.midi_to_y(float(m), height)))
+        if len(pts) >= 2 and drop < 1.0:
+            # The voice trail: one smooth line with a wide faint pass
+            # underneath (glow), like the mockup's wavy green line.
+            path = QPainterPath()
+            path.moveTo(pts[0][0], pts[0][1])
+            for px, py in pts[1:]:
+                path.lineTo(px, py)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            wide = QColor(colour)
+            wide.setAlpha(int(60 * (1.0 - drop)))
+            pen = QPen(wide, 7.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPath(path)
+            thin = QColor(colour)
+            thin.setAlpha(int(230 * (1.0 - drop)))
+            pen = QPen(thin, 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPath(path)
+        painter.setPen(Qt.PenStyle.NoPen)
         if glow:
-            halo = QColor(colour)
-            halo.setAlpha(90)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(halo)
+            halo = QRadialGradient(float(x), float(y), float(BALL_HALO_RADIUS_PX))
+            inner = QColor(colour)
+            inner.setAlpha(150)
+            outer = QColor(colour)
+            outer.setAlpha(0)
+            halo.setColorAt(0.0, inner)
+            halo.setColorAt(1.0, outer)
+            painter.setBrush(QBrush(halo))
             painter.drawEllipse(
                 x - BALL_HALO_RADIUS_PX, y - BALL_HALO_RADIUS_PX,
                 2 * BALL_HALO_RADIUS_PX, 2 * BALL_HALO_RADIUS_PX,
             )
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(colour)
+        core = QRadialGradient(float(x) - 2.0, float(y) - 2.0, float(BALL_RADIUS_PX))
+        core.setColorAt(0.0, QColor(colour).lighter(160))
+        core.setColorAt(1.0, colour)
+        painter.setBrush(QBrush(core))
         painter.drawEllipse(
             x - BALL_RADIUS_PX, y - BALL_RADIUS_PX,
             2 * BALL_RADIUS_PX, 2 * BALL_RADIUS_PX,
@@ -693,10 +903,61 @@ class PianoRoll(QWidget):
         font = self._line_fonts.get(key)
         if font is None:
             font = QFont()
+            font.setFamilies(LYRIC_FONT_FAMILIES)
             font.setPointSize(key[0])
             font.setBold(key[1])
+            font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+            font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
             self._line_fonts[key] = font
         return font
+
+    def _text_path(self, text: str, pt: int, bold: bool) -> QPainterPath:
+        """Cached outline of ``text`` with its baseline at y = 0."""
+        cache = self._text_paths
+        key = (text, int(pt), bool(bold))
+        path = cache.get(key)
+        if path is None:
+            if len(cache) > 64:  # a few lines on screen; drop old songs' lines
+                cache.clear()
+            path = QPainterPath()
+            path.addText(0.0, 0.0, self._line_font(pt, bold), text)
+            cache[key] = path
+        return path
+
+    def _text_sprite(self, text: str, pt: int, bold: bool, fill: QColor) -> tuple[QPixmap, float]:
+        """Outlined text rendered ONCE into a pixmap; (pixmap, pad px).
+
+        Stroking the outline path every frame (60 fps, two passes per line)
+        held the GIL for several milliseconds per paint; the audio callback
+        (5.3 ms blocks) then missed its deadline — the user heard crackles
+        (2026-09-25).  A cached sprite makes each frame two cheap blits.
+        """
+        cache = self._text_sprites
+        dpr = float(self.devicePixelRatioF()) if hasattr(self, "devicePixelRatioF") else 1.0
+        key = (text, int(pt), bool(bold), fill.rgba(), dpr)
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        if len(cache) > 200:
+            cache.clear()
+        fm = QFontMetrics(self._line_font(pt, bold))
+        pad = LYRIC_OUTLINE_PX + 2.0
+        w = fm.horizontalAdvance(text) + 2 * pad
+        h = fm.height() + 2 * pad
+        pm = QPixmap(max(1, int(w * dpr + 0.5)), max(1, int(h * dpr + 0.5)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        qp.translate(pad, pad + fm.ascent())
+        outline = QPen(LYRIC_OUTLINE, LYRIC_OUTLINE_PX)
+        outline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        path = self._text_path(text, pt, bold)
+        qp.strokePath(path, outline)
+        qp.fillPath(path, QBrush(fill))
+        qp.end()
+        cache[key] = (pm, pad)
+        return pm, pad
 
     def _draw_lyric_line(
         self, painter, text: str, cx: float, top_y: float,
@@ -730,24 +991,116 @@ class PianoRoll(QWidget):
                 continue
             w = float(fm.horizontalAdvance(part))
             x = cx - w / 2.0
-            baseline = y + fm.ascent()
-            painter.setFont(font)
-            painter.setPen(QPen(base, 1))
-            painter.drawText(int(x), int(baseline), part)
-            share = min(len(part), max(0.0, sung_chars - acc)) / max(len(part), 1)
+            top = y
+            part_sung = min(float(len(part)), max(0.0, sung_chars - acc))
             acc += len(part)
-            if share > 0.0 and not preview:
+            base_pm, pad = self._text_sprite(part, pt, bold, base)
+            painter.drawPixmap(int(round(x - pad)), int(round(top - pad)), base_pm)
+            if part_sung > 0.0 and not preview:
+                sung_w = lyrics.sung_width_px(part, part_sung, fm.horizontalAdvance)
+                sung_pm, _ = self._text_sprite(part, pt, bold, sung)
                 painter.save()
-                painter.setClipRect(
-                    int(x), int(baseline - fm.ascent() - 4),
-                    max(1, int(w * share)), fm.ascent() + fm.descent() + 8,
-                )
-                painter.setPen(QPen(sung, 1))
-                painter.drawText(int(x), int(baseline), part)
+                painter.setClipRect(QRectF(x - pad, top - pad - 2.0,
+                                           sung_w + pad, fm.height() + 2 * pad + 4.0))
+                painter.drawPixmap(int(round(x - pad)), int(round(top - pad)), sung_pm)
                 painter.restore()
             y += fm.height()
         if preview:
             painter.restore()
+        return y
+
+    def _word_rows(self, words: list[tuple[str, float]], max_w: float, bold: bool,
+                   start_pt: int = LYRIC_ACTIVE_FONT_PT, one_row: bool = False):
+        """(font pt, rows of (word, fill, width)) that fit ``max_w``.
+
+        Shrinks from ``start_pt`` to LINE_FONT_MIN_PT, then (unless
+        ``one_row``: a karaoke slot has room for one) splits into two rows
+        at the word nearest the middle.
+        """
+        pt = start_pt
+        while True:
+            fm = QFontMetrics(self._line_font(pt, bold))
+            gap = fm.horizontalAdvance(" ") * 1.8
+            items = [(w, f, float(fm.horizontalAdvance(w))) for w, f in words]
+            total = sum(i[2] for i in items) + gap * max(0, len(items) - 1)
+            if total <= max_w or pt <= lyrics.LINE_FONT_MIN_PT:
+                break
+            pt -= 2
+        if total <= max_w or len(items) < 2 or one_row:
+            return pt, gap, [items]
+        acc, half, cut = 0.0, total / 2.0, 1
+        for i, it in enumerate(items):
+            acc += it[2] + gap
+            if acc >= half:
+                cut = max(1, i + 1)
+                break
+        return pt, gap, [items[:cut], items[cut:]]
+
+    def _draw_lyric_words(self, painter, phrase, cx: float, top_y: float,
+                          max_w: float, preview: bool, start_pt: int = LYRIC_ACTIVE_FONT_PT,
+                          one_row: bool = False, opacity: float = 0.6,
+                          dots: int = 0) -> float:
+        """Current line as words, each with its own progress underline.
+
+        Sung words turn green, the sounding one is wiped green letter by
+        letter, the underline under each word fills with its progress
+        (mockup, stage 2).  Text comes from cached sprites (see
+        _text_sprite: no per-frame path stroking), the bars are rounded
+        rects — cost O(words), never O(history).
+        """
+        bold = True
+        words = lyrics.word_progress(phrase, self._now_ms)
+        if not words:
+            return top_y
+        if preview:
+            words = [(w, 0.0) for w, _f in words]
+        pt, gap, rows = self._word_rows(words, max_w, bold, start_pt, one_row)
+        fm = QFontMetrics(self._line_font(pt, bold))
+        bar_h = 5.0
+        y = top_y
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if preview:
+            painter.setOpacity(opacity)
+        for ri, row in enumerate(rows):
+            row_w = sum(it[2] for it in row) + gap * max(0, len(row) - 1)
+            x = cx - row_w / 2.0
+            if dots and ri == 0:
+                # 3-2-1 countdown before a line that follows a long pause
+                r = max(4.0, fm.height() * 0.16)
+                for k in range(3):
+                    lit = k < dots
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(LYRIC_BAR_FILL if lit else LYRIC_BAR_TRACK)
+                    dx = x - 18.0 - (2 - k) * (2.6 * r) - r
+                    painter.drawEllipse(QRectF(dx - r, y + fm.height() / 2.0 - r, 2 * r, 2 * r))
+            for word, fill, w in row:
+                base_pm, pad = self._text_sprite(word, pt, bold, LYRIC_UNSUNG)
+                ox, oy = int(round(x - pad)), int(round(y - pad))
+                if fill >= 1.0:
+                    sung_pm, _ = self._text_sprite(word, pt, bold, LYRIC_SUNG)
+                    painter.drawPixmap(ox, oy, sung_pm)
+                else:
+                    painter.drawPixmap(ox, oy, base_pm)
+                    if fill > 0.0:
+                        sung_pm, _ = self._text_sprite(word, pt, bold, LYRIC_SUNG)
+                        sw = lyrics.sung_width_px(word, fill * len(word), fm.horizontalAdvance)
+                        painter.save()
+                        painter.setClipRect(QRectF(x - pad, y - pad - 2.0, sw + pad,
+                                                   fm.height() + 2 * pad + 4.0))
+                        painter.drawPixmap(ox, oy, sung_pm)
+                        painter.restore()
+                by = y + fm.height() + 4.0
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(LYRIC_BAR_TRACK)
+                painter.drawRoundedRect(QRectF(x, by, w, bar_h), bar_h / 2, bar_h / 2)
+                if fill > 0.0:
+                    painter.setBrush(LYRIC_BAR_FILL)
+                    painter.drawRoundedRect(QRectF(x, by, max(bar_h, w * fill), bar_h),
+                                            bar_h / 2, bar_h / 2)
+                x += w + gap
+            y += fm.height() + bar_h + 10.0
+        painter.restore()
         return y
 
     def _draw_lyrics(self, painter, geo, width, roll_height) -> None:
@@ -759,22 +1112,21 @@ class PianoRoll(QWidget):
         only the presentation changed, the notes still carry the timing
         the scorer needs.
         """
-        current, nxt = lyrics.lyric_lines(geo.phrases, self._now_ms)
-        if current is None:
-            return
+        shown = getattr(self, "_lyric_phrases", None) or geo.phrases
+        # Two fixed rows (2026-09-27): line i lives in row i % 2; the row of
+        # a finished line is refilled with the line after next, so what to
+        # sing next is readable a whole line ahead (lyrics.karaoke_slots).
+        top, bottom, active_slot, active_idx = lyrics.karaoke_slots(shown, self._now_ms)
         cx = width / 2.0
-        max_w = max(50.0, width - 40.0)
-        y = roll_height + 8.0
-        if current.text.strip():
-            fill = lyrics.phrase_fill(current, self._now_ms)
-            preview = self._now_ms < current.start_ms
-            y = self._draw_lyric_line(
-                painter, current.text, cx, y, max_w, fill,
-                TEXT, TEXT_ACTIVE, preview=preview,
-                top_pt=LYRIC_ACTIVE_FONT_PT,
-            )
-        if nxt is not None and nxt.text.strip():
-            self._draw_lyric_line(
-                painter, nxt.text, cx, y + 6.0, max_w, 0.0,
-                TEXT_DIM, TEXT_DIM, bold=False, top_pt=lyrics.NEXT_FONT_PT,
-            )
+        max_w = max(50.0, width - 140.0)      # room for the countdown dots
+        slot_h = (LYRIC_STRIP_PX - 12.0) / 2.0
+        dots = lyrics.countdown(shown, active_idx, self._now_ms)
+        for slot, phrase in ((0, top), (1, bottom)):
+            if phrase is None or not phrase.text.strip():
+                continue
+            y = roll_height + 6.0 + slot * slot_h
+            active = slot == active_slot
+            self._draw_lyric_words(
+                painter, phrase, cx, y, max_w, preview=not active,
+                start_pt=LYRIC_ROW_FONT_PT, one_row=True, opacity=0.5,
+                dots=dots if active else 0)

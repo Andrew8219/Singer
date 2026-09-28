@@ -45,9 +45,9 @@ def main(out_path: str, tmp_dir: str) -> None:
             trace_dir=tmp / "traces",
             keep_audio=False,
         )
-        window._drain_live_queue()
+        window._drain_live_queue(flush=True)
         session.stop()
-        window._drain_live_queue()
+        window._drain_live_queue(flush=True)
         # The fake stream delivers everything upfront, so the ball sits
         # on the last sung pitch (second note, midi 72).  Park the cursor
         # inside that note: error ~0 -> green ball at the note center.

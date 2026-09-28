@@ -100,3 +100,39 @@ def test_long_line_shrinks_then_wraps():
     assert pt == lyrics.LINE_FONT_MIN_PT
     assert lines == ["hello world", "test line"]
     assert split_visual_lines("oneword") == ["oneword"]
+
+
+def test_two_row_karaoke_shows_the_next_line_a_whole_line_ahead():
+    """User 2026-09-27: text visible in two rows in advance.  Line i stays
+    in row i % 2; a finished line's row is refilled with the line after
+    next; the intro already shows the first two lines."""
+    p = [_phrase([_note(1000.0 + 3000.0 * i, 2000.0 + 3000.0 * i, f"л{i}")]) for i in range(4)]
+    blank = _phrase([_note(1500.0, 1600.0, " ")])
+    slots = lyrics.karaoke_slots
+    assert slots(p + [blank], 0.0) == (p[0], p[1], 0, 0)          # intro: both rows ready
+    assert slots(p, 1500.0) == (p[0], p[1], 0, 0)                  # singing line 0
+    assert slots(p, 2200.0) == (p[0], p[1], 0, 0)                  # held 300 ms after its end
+    assert slots(p, 2400.0) == (p[2], p[1], 1, 1)                  # top row refilled with line 2
+    assert slots(p, 4500.0) == (p[2], p[1], 1, 1)                  # singing line 1 (bottom)
+    assert slots(p, 5400.0) == (p[2], p[3], 0, 2)                  # bottom refilled with line 3
+    assert slots(p, 11500.0) == (p[2], p[3], None, None)           # song over: last two stay
+    assert slots(p[:1], 5000.0) == (p[0], None, None, None)
+    assert slots([], 0.0) == (None, None, None, None)
+    # every line is on screen, in its own row, before it starts
+    for i, line in enumerate(p):
+        top, bottom, _a, _i = slots(p, line.start_ms - 1.0)
+        assert (top, bottom)[i % 2] is line
+
+
+def test_countdown_only_after_a_long_pause():
+    p0 = _phrase([_note(5000.0, 6000.0, "ла")])
+    p1 = _phrase([_note(6500.0, 7000.0, "ли")])        # 500 ms after p0: no countdown
+    p2 = _phrase([_note(12000.0, 13000.0, "лу")])      # 5 s pause before it
+    ph = [p0, p1, p2]
+    cd = lyrics.countdown
+    assert cd(ph, 0, 1000.0) == 0          # 4 s before the first line: not yet
+    assert cd(ph, 0, 2500.0) == 3 and cd(ph, 0, 3500.0) == 2 and cd(ph, 0, 4500.0) == 1
+    assert cd(ph, 0, 5000.0) == 0          # started
+    assert cd(ph, 1, 6000.0) == 0          # short gap
+    assert cd(ph, 2, 9500.0) == 3 and cd(ph, 2, 11900.0) == 1
+    assert cd(ph, None, 0.0) == 0 and cd(ph, 7, 0.0) == 0

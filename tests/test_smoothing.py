@@ -150,3 +150,98 @@ def test_median_filter_reset():
     f.reset()
     assert not f.ready
     assert f.add(440.0) is None
+
+# ---------------------------------------------------------------------------
+# Task 21A — paced release of live frames + voice->ball delay readout
+# ---------------------------------------------------------------------------
+
+from singer.ui.smoothing import LagMeter, LiveDrainPacer  # noqa: E402
+
+_TICK = 1000.0 / 60.0
+
+
+def _pacer(max_backlog_ms: float = 150.0) -> LiveDrainPacer:
+    return LiveDrainPacer(hop_ms=10.0, tick_ms=_TICK, max_backlog_ms=max_backlog_ms)
+
+
+def test_pacer_releases_at_frame_pace_not_all_at_once():
+    """A burst is spread over ticks at ~1.67 frames/tick (16.7 ms / 10 ms)."""
+    p = _pacer(max_backlog_ms=10_000.0)  # catch-up out of the way
+    queued = 100
+    released = []
+    while queued:
+        n = p.budget(queued)
+        released.append(n)
+        queued -= n
+    assert max(released) <= 2, "a tick released more than its pace allows"
+    # 100 frames = 1000 ms of voice shown over ~1000 ms of ticks.
+    assert 58 <= len(released) <= 62, len(released)
+
+
+def test_pacer_does_not_bank_idle_ticks():
+    """Idle ticks must not turn the next burst into an instant dump."""
+    p = _pacer()
+    for _ in range(100):
+        assert p.budget(0) == 0
+    assert p.budget(6) <= 2
+
+
+def test_pacer_catches_up_after_gui_stall():
+    """2 s stall: backlog drops to the bound in one tick, then normal pace.
+
+    Without catch-up the backlog would replay in real time and the ball
+    would trail the voice by the stall for the rest of the take.
+    """
+    p = _pacer(max_backlog_ms=150.0)
+    queued = 200  # 2 s of 10 ms frames piled up while the GUI was frozen
+    queued -= p.budget(queued)
+    assert queued <= p.max_backlog_frames == 15
+
+
+def test_pacer_steady_state_with_default_superblock_never_catches_up():
+    """2048-sample superblocks deliver 6 frames every 60 ms: pace keeps up.
+
+    The backlog stays below the catch-up bound, so frames are always
+    released at their own pace (no jumps) and the queue never grows.
+    """
+    p = _pacer(max_backlog_ms=150.0)
+    queued, t_ms, next_burst, peak = 0, 0.0, 0.0, 0
+    for _ in range(600):  # 10 s of ticks
+        while next_burst <= t_ms:
+            queued += 6
+            next_burst += 60.0
+        n = p.budget(queued)
+        assert n <= 2, f"catch-up fired: released {n} in one tick"
+        queued -= n
+        peak = max(peak, queued)
+        t_ms += _TICK
+    assert peak < p.max_backlog_frames
+    assert queued <= 6
+
+
+def test_pacer_rejects_bad_arguments():
+    with pytest.raises(ValueError):
+        LiveDrainPacer(hop_ms=0.0, tick_ms=_TICK, max_backlog_ms=150.0)
+    with pytest.raises(ValueError):
+        LiveDrainPacer(hop_ms=10.0, tick_ms=_TICK, max_backlog_ms=-1.0)
+
+
+def test_lag_meter_percentiles_and_pop():
+    m = LagMeter(max_samples=1000)
+    assert m.pop_summary() is None
+    for v in range(1, 101):  # 1..100 ms
+        m.add(float(v))
+    p50, p95, p99, n = m.pop_summary()
+    assert n == 100
+    assert p50 == pytest.approx(50.5)
+    assert p95 == pytest.approx(95.05)
+    assert p99 == pytest.approx(99.01)
+    assert m.pop_summary() is None, "pop must clear the window"
+
+
+def test_lag_meter_keeps_only_recent_samples():
+    m = LagMeter(max_samples=3)
+    for v in (1000.0, 1000.0, 10.0, 10.0, 10.0):
+        m.add(v)
+    p50, _p95, _p99, n = m.pop_summary()
+    assert n == 3 and p50 == 10.0

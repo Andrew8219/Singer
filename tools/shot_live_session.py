@@ -53,9 +53,9 @@ def main(out_path: str, tmp_dir: str) -> None:
             trace_dir=tmp / "traces",
             keep_audio=False,
         )
-        window._drain_live_queue()
+        window._drain_live_queue(flush=True)
         result = session.stop()
-        window._drain_live_queue()
+        window._drain_live_queue(flush=True)
         total = result.score.score if result.score else None
         print(f"live total: {total:.2f}")
         window.roll.set_position(1200.0)
