@@ -620,6 +620,31 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-28, part 2 — housekeeping without behaviour change:
+  * All work of 09-24..09-28 committed (558a804, acc2224, 8f326f5; each
+    verified green in a clean worktree: 701 / 776 passed).
+  * tools/tidy.py --apply (e81394d): prompts/old images -> docs/history/,
+    presentation -> docs/presentation/, obsolete tools and duplicates of
+    imported mp3s -> _to_delete/ (not purged).  shot_ball/shot_live_session
+    default to shots/.  Note: shot_ball's own "ball disc visible" check
+    fails before and after this change (stale after the ball redesign).
+  * UltraSinger (bc3304e): Singer's files for the separate checkout
+    (import runner, run_ultrasinger, ctc_emissions, package markers,
+    ffmpeg_helper patch) kept in tools/ultrasinger_overlay/;
+    tools/setup_ultrasinger.py shows / --apply copies + git-applies
+    (idempotent, conflicts reported; pinned upstream e94d942).
+    run_ultrasinger.py: FFmpeg path relative, not C:\Users\Lord.
+    .gitattributes: *.patch -text.
+  * Import check (5dc8188): importer.ultrasinger_problem() — venv, runner
+    file, ffmpeg/ffprobe (PATH or project ffmpeg-7.1-shared, prepended to
+    PATH) fail at the check step with one sentence.  Mutations: each
+    check removed / PATH not extended -> 1 test fails each.
+  * singer/live.py: LiveSession, LiveScoreInputs, frames_to/from_array,
+    score_live_inputs and the resume/drift constants moved VERBATIM out of
+    engine.py (1170 -> ~690 lines; every deleted line present in live.py).
+    engine.start_live imports LiveSession lazily (live imports engine).
+    Callers: ui/window/live_take.py, tests/test_live_score.py.  Tests:
+    782 passed.
 - Session log 2026-09-28 — home screen per the user's new mockup: sidebar
   (Песни / Исполнители / Плейлисты / Избранное / Настройки, songs counter,
   «Тёмная тема» switch), header pills (headphones/speakers, output device,

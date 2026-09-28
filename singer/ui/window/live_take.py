@@ -16,7 +16,8 @@ from PySide6.QtWidgets import QMessageBox
 
 from singer.audio.calibration import read_latency_from_yaml
 from singer.audio.player import AudioLoadError
-from singer.engine import PerformanceEngine, score_live_inputs
+from singer.engine import PerformanceEngine
+from singer.live import score_live_inputs
 from singer.pitch.base import PitchFrame
 from singer.pitch.postprocess import StreamingOctaveCorrector
 from singer.take_coverage import TakeCoverage

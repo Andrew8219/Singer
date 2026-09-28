@@ -253,7 +253,8 @@ def test_live_score_in_a_worker_process_is_bitwise_the_same(tmp_path):
     import numpy as np
 
     from singer.config.store import ConfigStore
-    from singer.engine import PerformanceEngine, score_live_inputs
+    from singer.engine import PerformanceEngine
+    from singer.live import score_live_inputs
     from tests.fixtures.singer import SyntheticSinger
 
     singer = SyntheticSinger.with_notes(
