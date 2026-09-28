@@ -24,6 +24,7 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30          # a hung step must not burn the month's minutes
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -37,12 +38,18 @@ jobs:
           python -m pip install "PySide6>=6.5.0" "sounddevice>=0.4.6" "soundfile>=0.12.1" "numpy>=1.24.0" "pyyaml>=6.0" pyinstaller
           python -m pip install -e . --no-deps
       - name: Build Singer.exe
+        timeout-minutes: 10
         run: python tools/build_exe.py
       - name: Smoke test (the packaged Python runs a tool)
+        # A windowed PyInstaller exe shows an error box and waits on a crash;
+        # on a runner nobody closes it -> hard time limit, output to a file.
+        timeout-minutes: 3
         shell: bash
         run: |
-          dist/Singer/Singer.exe --run-tool dist/Singer/tools/lyrics_chart.py --help | head -3
+          timeout 90 dist/Singer/Singer.exe --run-tool dist/Singer/tools/lyrics_chart.py --help > smoke.txt 2>&1             || { echo "smoke test failed or timed out"; cat smoke.txt; exit 1; }
+          head -3 smoke.txt
       - name: Installer (Inno Setup)
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -59,6 +66,7 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -74,6 +82,7 @@ jobs:
       - name: Build Singer.app
         run: python tools/build_exe.py
       - name: Smoke test (the packaged Python runs a tool)
+        timeout-minutes: 3
         run: |
           dist/Singer.app/Contents/MacOS/Singer --run-tool dist/Singer.app/Contents/Resources/tools/lyrics_chart.py --help | head -3
           /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" dist/Singer.app/Contents/Info.plist
