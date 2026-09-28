@@ -70,6 +70,18 @@ def main() -> int:
     path = out / "10_song.png"
     win.grab().save(str(path))
     print(f"saved {path}")
+    # Before Play (2026-09-28): dimmed notes + the start hint; at 0:00 a
+    # song with an intro shows its first line ahead.
+    win.roll.set_live_data([], 0)
+    win.roll._ball.reset()
+    win.roll.set_position(0.0)
+    win.roll.set_idle(True)
+    win._show_panel_numbers({})
+    for _ in range(3):
+        app.processEvents()
+    path = out / "11_song_idle.png"
+    win.grab().save(str(path))
+    print(f"saved {path}")
     return 0
 
 

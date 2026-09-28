@@ -245,3 +245,57 @@ def test_lag_meter_keeps_only_recent_samples():
         m.add(v)
     p50, _p95, _p99, n = m.pop_summary()
     assert n == 3 and p50 == 10.0
+
+
+# ---- trail_runs: the voice-ball trail (2026-09-28) --------------------------
+
+from singer.ui.smoothing import trail_runs  # noqa: E402
+
+
+def _steady(t0, n, midi, hop=10.0):
+    return [(t0 + i * hop, midi) for i in range(n)]
+
+
+def test_trail_is_not_joined_across_a_pause():
+    pts = _steady(0, 10, 60.0) + _steady(300, 10, 64.0)
+    runs = trail_runs(pts)
+    assert len(runs) == 2
+    assert runs[0][-1][0] == 90.0 and runs[1][0][0] == 300.0
+
+
+def test_short_blips_are_dropped():
+    pts = _steady(0, 10, 60.0) + _steady(200, 3, 67.0) + _steady(400, 10, 62.0)
+    runs = trail_runs(pts)
+    assert [round(r[0][1]) for r in runs] == [60, 62]
+
+
+def test_a_big_jump_splits_the_run():
+    pts = _steady(0, 10, 60.0) + _steady(100, 10, 72.0)
+    runs = trail_runs(pts)
+    assert len(runs) == 2
+    assert all(abs(m - 60.0) < 1e-9 for _t, m in runs[0])
+
+
+def test_jitter_is_smoothed_and_the_end_is_averaged():
+    pts = [(i * 10.0, 60.0 + (0.4 if i % 2 else -0.4)) for i in range(12)]
+    runs = trail_runs(pts)
+    assert len(runs) == 1
+    raw_spread = 0.8
+    smooth = [m for _t, m in runs[0]]
+    assert max(smooth) - min(smooth) < raw_spread / 2
+    assert abs(smooth[-1] - 60.0) < 0.2   # the ball's point is not left raw
+
+
+def test_a_glide_stays_one_line_but_a_fold_blip_at_a_note_boundary_goes():
+    glide = [(i * 10.0, 60.0 + 0.4 * i) for i in range(12)]          # 0.4 st / frame
+    assert len(trail_runs(glide)) == 1
+    # 20 ms of the old note folded an octave down, then the new note
+    pts = _steady(0, 10, 72.0) + _steady(100, 3, 60.0) + _steady(130, 10, 64.0)
+    runs = trail_runs(pts)
+    assert [round(r[0][1]) for r in runs] == [72, 64]
+
+
+def test_the_newest_short_run_is_kept_so_the_ball_follows_a_leap():
+    pts = _steady(0, 10, 72.0) + _steady(100, 3, 64.0)    # just leapt: 30 ms so far
+    runs = trail_runs(pts)
+    assert round(runs[-1][-1][1]) == 64

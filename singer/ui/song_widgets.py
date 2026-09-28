@@ -8,7 +8,9 @@ The arithmetic lives in pure functions so it is tested without Qt.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+import math
+
+from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -92,7 +94,7 @@ class ProgressChart(QWidget):
             path.moveTo(*pts[0])
             for x, y in pts[1:]:
                 path.lineTo(x, y)
-            p.setPen(QPen(QColor(theme.BLUE), 2.5))
+            p.setPen(QPen(QColor(theme.ACCENT), 2.5))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(path)
         best = max(range(len(pts)), key=lambda i: self._scores[i]) if pts else -1
@@ -100,7 +102,7 @@ class ProgressChart(QWidget):
         for i, (x, y) in enumerate(pts):
             last = i == len(pts) - 1
             r = 6.0 if last else 3.5
-            p.setBrush(QColor(theme.GREEN if last else theme.GOLD if i == best else theme.BLUE))
+            p.setBrush(QColor(theme.ACCENT if last else theme.SUCCESS if i == best else theme.TEXT_DIM))
             p.drawEllipse(QRectF(x - r, y - r, 2 * r, 2 * r))
         p.end()
 
@@ -169,8 +171,8 @@ class SeekBar(QWidget):
         f = self._drag if self._drag is not None else self._value
         if f > 0:
             g = QLinearGradient(x0, 0, x0 + w, 0)
-            g.setColorAt(0.0, QColor(theme.GREEN_DARK))
-            g.setColorAt(1.0, QColor(theme.GREEN))
+            g.setColorAt(0.0, QColor(theme.ACCENT_DARK))
+            g.setColorAt(1.0, QColor(theme.ACCENT))
             p.setBrush(QBrush(g))
             p.drawRoundedRect(QRectF(x0, y, max(h, w * f), h), h / 2, h / 2)
         if self._hover or self._drag is not None:
@@ -180,6 +182,10 @@ class SeekBar(QWidget):
         p.end()
 
 
+RING_ANIM_MS = 450
+RING_BUMP = 0.12   # the number grows by this fraction at mid-animation
+
+
 class ScoreRing(QWidget):
     """Round gauge: green arc for the score, the number in the middle."""
 
@@ -187,11 +193,37 @@ class ScoreRing(QWidget):
         super().__init__(parent)
         self.setFixedSize(diameter, diameter)
         self._value: float | None = None
+        # Animation (user, 2026-09-28: "a little life"): the arc and the
+        # number glide to a new score and the number bumps once.  _value is
+        # the real score at once; only the drawing (_shown, _bump) moves.
+        self._shown: float | None = None
+        self._bump = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(RING_ANIM_MS)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+        self._anim_from = 0.0
 
     def set_value(self, value: float | None) -> None:
-        if value != self._value:
-            self._value = value
+        if value == self._value:
+            return
+        old, self._value = self._value, value
+        self._anim.stop()
+        if value is None or old is None or not self.isVisible():
+            self._shown, self._bump = value, 0.0
             self.update()
+            return
+        self._anim_from = float(self._shown if self._shown is not None else old)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def _on_anim(self, t) -> None:
+        t = float(t)
+        target = float(self._value) if self._value is not None else 0.0
+        self._shown = self._anim_from + (target - self._anim_from) * t
+        self._bump = math.sin(math.pi * t)
+        self.update()
 
     def paintEvent(self, _e):  # noqa: N802
         p = QPainter(self)
@@ -202,19 +234,20 @@ class ScoreRing(QWidget):
         track = QPen(QColor("#13233d"), pen_w)
         p.setPen(track)
         p.drawEllipse(r)
-        span = ring_span_deg(self._value)
+        span = ring_span_deg(self._shown)
         if span > 0:
-            arc = QPen(QColor(theme.GREEN), pen_w)
+            arc = QPen(QColor(theme.ACCENT), pen_w)
             arc.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(arc)
             # Qt angles: 1/16 degree, 0 = 3 o'clock, positive = counter-clockwise.
             p.drawArc(r, 90 * 16, -int(span * 16))
         p.setPen(QColor(theme.DARK["TEXT"]))
         big = QFont(self.font())
-        big.setPointSizeF(max(10.0, self.height() / 4.2))
+        big.setPointSizeF(max(10.0, self.height() / 4.2) * (1.0 + RING_BUMP * self._bump))
+        big.setFamilies(["Cascadia Mono", "Consolas", "Segoe UI"])
         big.setBold(True)
         p.setFont(big)
-        num = "–" if self._value is None else f"{self._value:.0f}"
+        num = "–" if self._shown is None else f"{self._shown:.0f}"
         p.drawText(QRectF(0, 0, self.width(), self.height() * 0.62),
                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, num)
         small = QFont(self.font())

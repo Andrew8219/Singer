@@ -124,7 +124,7 @@ class Switch(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         on = self.isChecked()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(theme.GREEN if on else theme.BORDER_STRONG))
+        p.setBrush(QColor(theme.ACCENT if on else theme.BORDER_STRONG))
         p.drawRoundedRect(QRectF(0, 0, 40, 22), 11, 11)
         p.setBrush(QColor("#ffffff"))
         p.drawEllipse(QRectF(21 if on else 3, 3, 16, 16))
@@ -148,7 +148,7 @@ class WaveDeco(QWidget):
             x = 2 + i * (self.width() - 4) / (n - 1)
             env = math.exp(-((i - n * 0.62) / (n * 0.22)) ** 2)
             h = 3 + 26 * env * (0.55 + 0.45 * abs(math.sin(i * 1.7)))
-            c = QColor(theme.GREEN)
+            c = QColor(theme.ACCENT)
             c.setAlphaF(0.25 + 0.6 * env)
             p.setPen(c)
             p.drawLine(int(x), int(17 - h / 2), int(x), int(17 + h / 2))
@@ -195,7 +195,7 @@ class SongRow(QFrame):
         self.score.setToolTip("Лучший результат на выбранном уровне"
                               + (f" · попыток: {entry.takes}" if entry.takes else ""))
         wave = QLabel()
-        wave.setPixmap(icons.pixmap("wave", theme.GREEN, 20))
+        wave.setPixmap(icons.pixmap("wave", theme.ACCENT, 20))
         self.duration = _label("—", "duration")
         self.duration.setFixedWidth(44)
         self.duration.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -337,7 +337,7 @@ class HomeScreen(QWidget):
         lay.setSpacing(6)
 
         logo_icon = QLabel()
-        logo_icon.setPixmap(icons.pixmap("wave", theme.GREEN, 30))
+        logo_icon.setPixmap(icons.pixmap("wave", theme.ACCENT, 30))
         name = _label("Singer", "logo")
         sub = _label("Караоке с разбором каждой ноты", "logo-sub")
         names = QVBoxLayout()
@@ -376,7 +376,7 @@ class HomeScreen(QWidget):
         cl.setContentsMargins(16, 14, 16, 14)
         cl.setSpacing(2)
         ci = QLabel()
-        ci.setPixmap(icons.pixmap("wave", theme.GREEN, 28))
+        ci.setPixmap(icons.pixmap("wave", theme.ACCENT, 28))
         cl.addWidget(ci)
         cl.addWidget(_label("Всего песен", None))
         self.total_label = _label("0", "stat")
@@ -427,7 +427,7 @@ class HomeScreen(QWidget):
         self.mic_pill.menu().aboutToShow.connect(self.devices_requested.emit)
         self.level_pill = self._pill("heart-fill", "Уровень: насколько строго считаются ошибки. "
                                                    "Рекорды у каждого уровня свои.")
-        self.level_pill.setIcon(icons.icon("heart-fill", theme.RED, 16))
+        self.level_pill.setIcon(icons.icon("heart-fill", theme.DANGER, 16))
 
         self.import_button = QPushButton(" Импорт песни")
         self.import_button.setProperty("kind", "primary")
@@ -599,10 +599,10 @@ class HomeScreen(QWidget):
         super().paintEvent(event)
         p = QPainter(self)
         g = QRadialGradient(self.width() * 0.55, -40, self.width() * 0.45)
-        c = QColor(theme.GREEN)
+        c = QColor(theme.ACCENT)
         c.setAlphaF(0.16 if theme.is_dark() else 0.10)
         g.setColorAt(0, c)
-        c2 = QColor(theme.GREEN)
+        c2 = QColor(theme.ACCENT)
         c2.setAlphaF(0.0)
         g.setColorAt(1, c2)
         p.fillRect(SIDEBAR_W, 0, self.width() - SIDEBAR_W, 220, g)
@@ -796,7 +796,7 @@ class HomeScreen(QWidget):
     def _fill_row_menu(self, m: QMenu, row: SongRow) -> None:
         m.clear()
         fav = self.prefs.is_favorite(row.key)
-        a = m.addAction(icons.icon("heart-fill" if fav else "heart", theme.RED, 16),
+        a = m.addAction(icons.icon("heart-fill" if fav else "heart", theme.DANGER, 16),
                         "Убрать из избранного" if fav else "В избранное")
         a.triggered.connect(lambda: self._toggle_fav(row))
         pl = m.addMenu(icons.icon("list", theme.TEXT, 16), "Добавить в плейлист")
@@ -861,7 +861,7 @@ class HomeScreen(QWidget):
         if cover_entry is not None:
             ic.setPixmap(cover_pixmap(cover_entry, 42))
         else:
-            ic.setPixmap(icons.pixmap(icon_name, theme.GREEN, 26))
+            ic.setPixmap(icons.pixmap(icon_name, theme.ACCENT, 26))
         ic.setFixedSize(42, 42)
         ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         h.addWidget(ic)

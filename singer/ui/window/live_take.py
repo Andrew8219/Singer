@@ -21,6 +21,7 @@ from singer.live import score_live_inputs
 from singer.pitch.base import PitchFrame
 from singer.pitch.postprocess import StreamingOctaveCorrector
 from singer.take_coverage import TakeCoverage
+from singer.ui.pianoroll import phrase_flash
 from singer.ui.results import TILE_DEFS, format_score
 from singer.ui import output_mode as om
 from singer.ui.smoothing import LagMeter, LiveDrainPacer
@@ -34,6 +35,40 @@ from singer.ui.window.support import (
 )
 
 logger = logging.getLogger("singer.ui.main_window")
+
+#: Smallest visible chunk of a 0..1000 panel bar for a non-zero value
+#: (user, 2026-09-28: "6 % reads as an empty bar").  ~2 % of the width.
+BAR_MIN_VISIBLE = 20
+
+
+#: A phrase that closed longer ago than this (a seek jumped past it) is
+#: not flashed late.
+FLASH_STALE_MS = 4000.0
+
+
+def phrases_to_flash(phrases, phrase_scores, now_ms: float, tol_post_ms: float,
+                     done: set[int], stale_ms: float = FLASH_STALE_MS) -> list[tuple[int, float]]:
+    """Phrases finished by ``now_ms`` that have a score and were not flashed
+    yet, as (index, score); marks them in ``done``.  A phrase is finished
+    when its last note's window closed (end + tol_post) — the same rule the
+    live score uses, so the flashed number is that phrase's live score."""
+    out = []
+    for i, (phrase, ps) in enumerate(zip(phrases, phrase_scores)):
+        if i in done or ps.score is None or phrase.end_ms + tol_post_ms > now_ms:
+            continue
+        done.add(i)
+        if phrase.end_ms + tol_post_ms >= now_ms - stale_ms:
+            out.append((i, float(ps.score)))
+    return out
+
+
+def bar_value(percent: float | None) -> int:
+    """Panel bar value (0..1000) for a percentage; a non-zero value never
+    draws thinner than BAR_MIN_VISIBLE.  The label keeps the exact number."""
+    if percent is None:
+        return 0
+    v = int(round(10 * max(0.0, min(100.0, percent))))
+    return max(v, BAR_MIN_VISIBLE) if percent > 0 else 0
 
 
 class LiveTakeMixin:
@@ -87,6 +122,9 @@ class LiveTakeMixin:
         self._display_corrector.reset()
         self._display_pending.clear()
         self._take_cov = TakeCoverage()
+        self._flashed_phrases: set[int] = set()
+        self._live_tol_post = float(store.default["window"]["tol_post_ms"])
+        self.roll.clear_flashes()
         self._live_stats = {"frames": 0, "voiced": 0}
         self._live_log_next = time.monotonic()
         self._live_clock = get_position_ms
@@ -467,6 +505,54 @@ class LiveTakeMixin:
         for key, caption in TILE_DEFS:
             self._tile_labels[key].setText(f"{caption}\n{format_score(shown[key])}")
         LiveTakeMixin._show_panel_numbers(self, shown)
+        LiveTakeMixin._flash_finished_phrases(self, perf)
+
+    def _flash_finished_phrases(self, perf) -> None:
+        """✓ / score / «мимо» over each phrase as it finishes (2026-09-28)."""
+        chart = getattr(self, "chart", None)
+        clock = getattr(self, "_live_clock", None)
+        done = getattr(self, "_flashed_phrases", None)
+        if chart is None or clock is None or done is None or not perf.phrase_scores:
+            return
+        try:
+            now = float(clock())
+        except Exception:
+            return
+        for i, score in phrases_to_flash(chart.phrases, perf.phrase_scores, now,
+                                         getattr(self, "_live_tol_post", 0.0),
+                                         done):
+            phrase = chart.phrases[i]
+            pitched = [n.midi for n in phrase.notes if n.is_pitched]
+            if not pitched:
+                continue
+            text, colour = phrase_flash(score)
+            self.roll.flash_phrase(phrase.end_ms, max(pitched), text, colour)
+
+    def _update_rec_pill(self) -> None:
+        """Header "REC" pill while a take runs (user, 2026-09-28: "is my
+        performance being saved?").  Blinks at 1 Hz; a practice attempt
+        says plainly that it is not saved.  Called from the 60 Hz tick:
+        the text is only set when it changes."""
+        pill = getattr(self, "rec_pill", None)
+        if pill is None:
+            return
+        live = self._live_session is not None
+        if not live:
+            if pill.isVisible():
+                pill.hide()
+            return
+        practice = getattr(self, "_practice", None) is not None
+        on = int(time.monotonic() * 2.0) % 2 == 0
+        text = ("●" if on else "○") + ("  Отработка · не сохраняется" if practice
+                                        else "  REC · сохраняется")
+        if pill.text() != text:
+            if pill.property("practice") != practice:
+                pill.setProperty("practice", practice)
+                pill.style().unpolish(pill)
+                pill.style().polish(pill)
+            pill.setText(text)
+        if not pill.isVisible():
+            pill.show()
 
     def _show_panel_numbers(self, shown: dict) -> None:
         """Score ring, header pill, hit / stability cards (song screen)."""
@@ -480,4 +566,4 @@ class LiveTakeMixin:
                                 ("stability", self.stab_value, self.stab_bar)):
             v = shown.get(key)
             label.setText("–" if v is None else f"{v:.0f}%")
-            bar.setValue(0 if v is None else int(round(10 * max(0.0, min(100.0, v)))))
+            bar.setValue(bar_value(v))

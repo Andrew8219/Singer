@@ -9,9 +9,9 @@ from singer.ui.results_page import phrase_at, score_colour, strip_span
 
 def test_score_colours():
     assert score_colour(None) == "#1c2b45"
-    assert score_colour(80) == theme.GREEN and score_colour(79.9) == theme.GOLD
-    assert score_colour(60) == theme.GOLD and score_colour(59) == theme.ORANGE
-    assert score_colour(40) == theme.ORANGE and score_colour(39) == theme.RED
+    assert score_colour(80) == theme.SUCCESS and score_colour(79.9) == theme.ACCENT
+    assert score_colour(60) == theme.ACCENT and score_colour(59) == theme.WARN
+    assert score_colour(40) == theme.WARN and score_colour(39) == theme.DANGER
 
 
 def test_phrase_strip_hit_test():

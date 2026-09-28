@@ -187,3 +187,75 @@ class LagMeter:
         self._buf.clear()
         p50, p95, p99 = np.percentile(a, [50.0, 95.0, 99.0])
         return float(p50), float(p95), float(p99), int(a.size)
+
+
+# ---- the voice-ball trail (2026-09-28) ------------------------------------
+#
+# User: "the red voice line is too ragged — raw YIN with octave jumps and
+# noise".  The trail kept only voiced frames and joined them with straight
+# lines, so every pause became a vertical stroke across the roll, and a
+# 20 ms breath blip drew a spike.  trail_runs() is what the roll draws
+# instead: continuous runs only, short blips dropped, big jumps split,
+# a light moving average inside each run.  Display only, like the rest of
+# this module.
+
+TRAIL_GAP_MS = 45.0
+"""Consecutive trail points further apart than this (silence between
+them) are not joined."""
+
+TRAIL_MIN_RUN_MS = 60.0
+"""Voiced runs shorter than this are breath noise / clicks: not drawn."""
+
+TRAIL_JUMP_SEMITONES = 2.5
+"""A step bigger than this between neighbouring frames (10 ms apart)
+splits the run: a leap to the next note, a tracker slip, or the 20 ms
+median lag folded into the next note's octave at a note boundary.  A
+real glide moves a fraction of a semitone per frame and stays one line."""
+
+TRAIL_SMOOTH_POINTS = 5
+"""Centred moving-average width inside a run (odd; ~50 ms at 10 ms)."""
+
+
+def trail_runs(
+    points,
+    *,
+    gap_ms: float = TRAIL_GAP_MS,
+    min_run_ms: float = TRAIL_MIN_RUN_MS,
+    jump_semitones: float = TRAIL_JUMP_SEMITONES,
+    smooth_points: int = TRAIL_SMOOTH_POINTS,
+) -> list[list[tuple[float, float]]]:
+    """(time, midi) trail -> smoothed continuous runs, oldest first.
+
+    A run ends at a gap longer than ``gap_ms`` or a step bigger than
+    ``jump_semitones``; older runs spanning less than ``min_run_ms`` are
+    dropped — the newest run is kept at any length (it is still growing:
+    dropping it would hold the ball on the previous note after a leap); inside a run each midi value is the mean of up to
+    ``smooth_points`` neighbours centred on it; at the run's ends the
+    window is cut, so the newest point (where the ball sits) averages
+    itself with the frames just before it instead of staying raw.
+    """
+    runs: list[list[tuple[float, float]]] = []
+    cur: list[tuple[float, float]] = []
+    prev: tuple[float, float] | None = None
+    for t, m in points:
+        t, m = float(t), float(m)
+        if prev is not None and (t - prev[0] > gap_ms or abs(m - prev[1]) > jump_semitones):
+            runs.append(cur)
+            cur = []
+        cur.append((t, m))
+        prev = (t, m)
+    if cur:
+        runs.append(cur)
+    half = max(0, int(smooth_points) // 2)
+    out: list[list[tuple[float, float]]] = []
+    for i, run in enumerate(runs):
+        newest = i == len(runs) - 1
+        if run[-1][0] - run[0][0] < min_run_ms and not (newest and len(run) >= 2):
+            continue
+        n = len(run)
+        smoothed = []
+        for i, (t, _m) in enumerate(run):
+            window = run[max(0, i - half):min(n, i + half + 1)]
+            smoothed.append((t, sum(v for _t, v in window) / len(window)))
+        out.append(smoothed)
+    return out

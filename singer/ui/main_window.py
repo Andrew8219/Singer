@@ -395,6 +395,8 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
                 self._live_log_next = now + 1.0
                 logger.info(self._live_flow_line())
                 self._update_live_score()
+        self._update_rec_pill()
+        self.roll.set_idle(not self.player.is_playing and self._live_session is None)
         pos = self.player.position_ms()
         if self._live_session is not None and take_should_finish(
                 pos if self.player.is_loaded else (live_now_ms or 0.0),

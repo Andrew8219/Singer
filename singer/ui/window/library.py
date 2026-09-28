@@ -119,10 +119,10 @@ class LibraryMixin:
         self.stop_button.setEnabled(True)
         self._update_mode_widgets()
         notes = len(self.roll.geometry_model.notes) if self.roll.geometry_model else 0
-        self.status.setText(
-            f"{path.name} · {self.player.source_samplerate or self.player.samplerate} Гц · {notes} нот · "
-            f"GAP {self.chart.gap_ms:.0f} мс · BPM {self.chart.bpm:g}"
-        )
+        # No GAP / BPM here (2026-09-28): charts built by lyrics_chart use
+        # BPM 1500 as a 10 ms timing grid, not the song's tempo — the
+        # number only confused ("1500 — a bug?").
+        self.status.setText(f"{path.name} · {notes} нот")
         self._update_offset_label()
 
     def _open_chart_tools(self) -> None:

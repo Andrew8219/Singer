@@ -16,8 +16,8 @@ from singer.ui.pianoroll import (
     BALL_TAIL_FRAMES,
     COLOR_BALL_IDLE,
     COLOR_BALL_SILENT,
-    COLOR_GREEN,
-    COLOR_RED,
+    COLOR_HIT,
+    COLOR_MISS,
     BallState,
     ball_color_for_error,
 )
@@ -104,12 +104,16 @@ def test_fresh_ball_rests_at_the_bottom():
     assert ball.drop_fraction() == 1.0
 
 
-def test_hit_color_is_binary():
-    """Green below 20 cents, red at and above, grey without a note."""
-    assert ball_color_for_error(5.0) == (COLOR_GREEN, True)
-    assert ball_color_for_error(-19.9) == (COLOR_GREEN, True)
-    assert ball_color_for_error(20.0) == (COLOR_RED, True)
-    assert ball_color_for_error(60.0) == (COLOR_RED, True)
+def test_ball_colour_hit_close_off():
+    """User, 2026-09-28: the ball is the current pitch (cyan); emerald on a
+    hit, amber only when really off; cyan without glow without a note."""
+    assert ball_color_for_error(5.0) == (COLOR_HIT, True)
+    assert ball_color_for_error(-19.9) == (COLOR_HIT, True)
+    assert ball_color_for_error(20.0) == (COLOR_BALL_IDLE, True)
+    assert ball_color_for_error(-49.9) == (COLOR_BALL_IDLE, True)
+    assert ball_color_for_error(50.0) == (COLOR_MISS, True)
+    assert ball_color_for_error(60.0, 30.0, 100.0) == (COLOR_BALL_IDLE, True)
+    assert ball_color_for_error(-100.0, 30.0, 100.0) == (COLOR_MISS, True)
     assert ball_color_for_error(None) == (COLOR_BALL_IDLE, False)
 
 

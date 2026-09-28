@@ -8,15 +8,19 @@ them into QColor where they need one.
 
 from __future__ import annotations
 
-# Accents are the same in both themes (user's mockups, 2026-09-25/28).
-GREEN = "#1fe0bf"         # primary action, progress, "sung" (aqua-green of the mockup)
-GREEN_DARK = "#12b39a"
-BLUE = "#22b8ff"          # notes, focus
-GOLD = "#ffc23d"          # golden notes, best score
-ORANGE = "#ff7a3d"        # missed / warnings
-RED = "#ff5470"           # errors, favourites
+# Three meaning colours, the same in both themes (user, 2026-09-28: "too
+# many colours — cyan for everything neutral and active, emerald for hits
+# and success, amber for misses; red only for critical errors").
+ACCENT = "#22d3ee"        # cyan: neutral / active — notes, voice ball, Play, focus, progress
+ACCENT_DARK = "#0fb5d1"
+SUCCESS = "#2ee59d"       # emerald: hits, success, golden notes, records
+WARN = "#ffb547"          # amber: misses, warnings
+DANGER = "#ff5470"        # red: critical errors only (and the favourite heart)
 
 FONT_FAMILY = '"Segoe UI", "Inter", "Arial"'
+#: Numbers read as data (time, cents, percent, scores): fixed-width digits
+#: line up and do not jitter while they change.
+MONO_FAMILY = '"Cascadia Mono", "Consolas", "Courier New", monospace'
 
 #: The song screen (piano roll, results) is always dark — the roll paints
 #: its own dark colours; the library and dialogs follow the theme switch.
@@ -72,7 +76,7 @@ def stylesheet() -> str:
     """Application-wide Qt stylesheet (QApplication.setStyleSheet), for the
     current palette (:func:`set_dark`)."""
     D = DARK
-    A = GREEN
+    A = ACCENT
     return f"""
 QMainWindow, QDialog, QWidget#HomeScreen, QWidget#ImportPage {{
     background: {BG};
@@ -94,22 +98,23 @@ QLabel[role="h1"] {{ font-size: 16pt; font-weight: 600; }}
 QLabel[role="h2"] {{ font-size: 12.5pt; font-weight: 600; }}
 QLabel[role="dim"] {{ color: {TEXT_DIM}; }}
 QLabel[role="faint"] {{ color: {TEXT_FAINT}; font-size: 9.5pt; }}
-QLabel[role="error"] {{ color: {RED}; }}
-QLabel[role="warning"] {{ color: {GOLD}; }}
-QLabel[role="ok"] {{ color: {GREEN}; }}
+QLabel[role="error"] {{ color: {DANGER}; }}
+QLabel[role="warning"] {{ color: {WARN}; }}
+QLabel[role="ok"] {{ color: {SUCCESS}; }}
+QLabel[mono="true"] {{ font-family: {MONO_FAMILY}; }}
 QLabel[role="pill"] {{
     background: {BG_ELEVATED}; border: 1px solid {BORDER}; border-radius: 9px;
     padding: 1px 8px; color: {TEXT_DIM}; font-size: 9pt;
 }}
 QLabel[role="pill-on"] {{
-    background: rgba(43, 227, 154, 0.12); border: 1px solid rgba(43, 227, 154, 0.45);
-    border-radius: 9px; padding: 1px 8px; color: {GREEN}; font-size: 9pt;
+    background: {rgba(A, 0.12)}; border: 1px solid {rgba(A, 0.45)};
+    border-radius: 9px; padding: 1px 8px; color: {A}; font-size: 9pt;
 }}
-QLabel[role="score"] {{ color: {GOLD}; font-size: 13pt; font-weight: 700; }}
+QLabel[role="score"] {{ color: {SUCCESS}; font-size: 13pt; font-weight: 700; font-family: {MONO_FAMILY}; }}
 QLabel[role="score-none"] {{ color: {TEXT_FAINT}; font-size: 11pt; }}
 QLabel[role="cover"] {{
     background: {BG_ELEVATED}; border: 1px solid {BORDER}; border-radius: 12px;
-    color: {BLUE}; font-size: 15pt; font-weight: 700;
+    color: {A}; font-size: 15pt; font-weight: 700;
 }}
 
 QFrame#Card {{
@@ -122,13 +127,13 @@ QFrame#Panel {{
 QFrame#DropZone {{
     background: {BG_ELEVATED}; border: 2px dashed {BORDER_STRONG}; border-radius: 16px;
 }}
-QFrame#DropZone[active="true"] {{ border-color: {GREEN}; background: rgba(43, 227, 154, 0.06); }}
+QFrame#DropZone[active="true"] {{ border-color: {A}; background: {rgba(A, 0.06)}; }}
 QFrame#Banner {{
-    background: rgba(255, 194, 61, 0.08); border: 1px solid rgba(255, 194, 61, 0.35);
+    background: {rgba(WARN, 0.08)}; border: 1px solid {rgba(WARN, 0.35)};
     border-radius: 12px;
 }}
 QFrame#ErrorBanner {{
-    background: rgba(255, 84, 112, 0.08); border: 1px solid rgba(255, 84, 112, 0.4);
+    background: {rgba(DANGER, 0.08)}; border: 1px solid {rgba(DANGER, 0.4)};
     border-radius: 12px;
 }}
 
@@ -136,28 +141,28 @@ QPushButton {{
     background: {CARD}; border: 1px solid {BORDER_STRONG}; border-radius: 10px;
     padding: 7px 16px; color: {TEXT};
 }}
-QPushButton:hover {{ border-color: {BLUE}; }}
+QPushButton:hover {{ border-color: {A}; }}
 QPushButton:pressed {{ background: {BG_ELEVATED}; }}
 QPushButton:disabled {{ color: {TEXT_FAINT}; border-color: {BORDER}; }}
 QPushButton[kind="primary"] {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {GREEN}, stop:1 #25d0c4);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {A}, stop:1 {ACCENT_DARK});
     color: #04121f; border: none; font-weight: 700;
 }}
-QPushButton[kind="primary"]:hover {{ background: {GREEN}; }}
+QPushButton[kind="primary"]:hover {{ background: {A}; }}
 QPushButton[kind="primary"]:disabled {{ background: {BORDER}; color: {TEXT_FAINT}; }}
 QPushButton[kind="ghost"] {{ background: transparent; border: none; color: {TEXT_DIM}; }}
 QPushButton[kind="ghost"]:hover {{ color: {TEXT}; }}
-QPushButton[kind="danger"] {{ border-color: rgba(255, 84, 112, 0.6); color: {RED}; }}
+QPushButton[kind="danger"] {{ border-color: {rgba(DANGER, 0.6)}; color: {DANGER}; }}
 QPushButton[kind="segment"] {{ border-radius: 10px; padding: 10px 14px; text-align: left; }}
 QPushButton[kind="segment"]:checked {{
-    border: 1px solid {GREEN}; background: rgba(43, 227, 154, 0.08);
+    border: 1px solid {A}; background: {rgba(A, 0.08)};
 }}
 
 QLineEdit, QPlainTextEdit, QComboBox {{
     background: {BG_ELEVATED}; border: 1px solid {BORDER}; border-radius: 10px;
-    padding: 6px 10px; selection-background-color: {BLUE};
+    padding: 6px 10px; selection-background-color: {rgba(A, 0.45)};
 }}
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color: {BLUE}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color: {A}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{
     background: {CARD}; border: 1px solid {BORDER}; selection-background-color: {CARD_HOVER};
@@ -169,7 +174,7 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{
     border-radius: 4px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {GREEN_DARK}, stop:1 {GREEN});
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACCENT_DARK}, stop:1 {A});
 }}
 
 QWidget#SongScreen {{ background: {D["BG"]}; color: {D["TEXT"]}; }}
@@ -226,13 +231,13 @@ QLabel[role="variant"] {{
     background: transparent; border: 1px solid {BORDER_STRONG}; border-radius: 9px;
     padding: 1px 9px; color: {TEXT_FAINT}; font-size: 8.5pt;
 }}
-QLabel[role="duration"] {{ color: {TEXT}; font-size: 10pt; }}
-QLabel[role="row-score"] {{ color: {GOLD}; font-size: 10pt; font-weight: 700; }}
+QLabel[role="duration"] {{ color: {TEXT}; font-size: 10pt; font-family: {MONO_FAMILY}; }}
+QLabel[role="row-score"] {{ color: {SUCCESS}; font-size: 10pt; font-weight: 700; font-family: {MONO_FAMILY}; }}
 QToolButton#SingButton {{
     background: {A}; color: #03121f; border: none; border-radius: 8px;
     padding: 7px 12px; font-weight: 700; font-size: 10pt;
 }}
-QToolButton#SingButton:hover {{ background: {GREEN_DARK}; }}
+QToolButton#SingButton:hover {{ background: {ACCENT_DARK}; }}
 QToolButton#SingButton::menu-button {{ border: none; width: 22px; }}
 QToolButton#MoreButton {{ background: transparent; border: none; color: {TEXT_DIM}; font-size: 14pt; padding: 2px 6px; }}
 QToolButton#MoreButton:hover {{ color: {TEXT}; }}
@@ -240,45 +245,54 @@ QToolButton#MoreButton::menu-indicator {{ image: none; width: 0; }}
 QFrame#StatCard {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 14px; }}
 QLabel[role="stat"] {{ font-size: 16pt; font-weight: 700; color: {TEXT}; }}
 QLabel[role="chip"] {{
-    background: {rgba(BLUE, 0.12)}; border: 1px solid {rgba(BLUE, 0.45)}; border-radius: 10px;
+    background: {rgba(A, 0.12)}; border: 1px solid {rgba(A, 0.45)}; border-radius: 10px;
     padding: 3px 10px; color: {TEXT};
 }}
-QLabel[role="metric"] {{ font-size: 18pt; font-weight: 700; color: {TEXT}; }}
+QLabel[role="metric"] {{ font-size: 18pt; font-weight: 700; color: {TEXT}; font-family: {MONO_FAMILY}; }}
 QLabel[role="score-pill"] {{
-    background: rgba(43, 227, 154, 0.10); border: 1px solid rgba(43, 227, 154, 0.55);
+    background: {rgba(A, 0.10)}; border: 1px solid {rgba(A, 0.55)};
     border-radius: 18px; padding: 6px 16px; color: {TEXT}; font-size: 13pt; font-weight: 700;
+    font-family: {MONO_FAMILY};
+}}
+QLabel[role="rec-pill"] {{
+    background: {rgba(DANGER, 0.10)}; border: 1px solid {rgba(DANGER, 0.45)};
+    border-radius: 14px; padding: 5px 12px; color: {D["TEXT"]}; font-size: 9.5pt;
+}}
+QLabel[role="rec-pill"][practice="true"] {{
+    background: {rgba(A, 0.10)}; border: 1px solid {rgba(A, 0.45)};
 }}
 QLabel[role="warn-pill"] {{
-    background: rgba(255, 194, 61, 0.08); border: 1px solid rgba(255, 194, 61, 0.45);
-    border-radius: 14px; padding: 5px 14px; color: {GOLD};
+    background: {rgba(WARN, 0.08)}; border: 1px solid {rgba(WARN, 0.45)};
+    border-radius: 14px; padding: 5px 14px; color: {WARN};
 }}
 QPushButton#RoundButton, QToolButton#RoundButton {{
     background: {CARD}; border: 1px solid {BORDER_STRONG}; border-radius: 22px;
     padding: 0; font-size: 14pt; color: {TEXT};
 }}
 QToolButton#RoundButton::menu-indicator {{ image: none; width: 0; }}
-QPushButton#RoundButton:hover, QToolButton#RoundButton:hover {{ border-color: {BLUE}; }}
+QPushButton#RoundButton:hover, QToolButton#RoundButton:hover {{ border-color: {A}; }}
 QPushButton#PillButton {{
     background: {CARD}; border: 1px solid {BORDER_STRONG}; border-radius: 18px;
     padding: 7px 16px;
 }}
 QPushButton#BigRound {{
+    /* Play = the same accent as «Петь» in the library (user, 2026-09-28) */
     background: qradialgradient(cx:0.5, cy:0.4, radius:0.7, fx:0.5, fy:0.3,
-                                stop:0 #1f3456, stop:1 #10203a);
-    border: 1px solid {BORDER_STRONG}; border-radius: 34px;
-    font-size: 20pt; font-weight: 700; color: {TEXT};
+                                stop:0 {A}, stop:1 {ACCENT_DARK});
+    border: none; border-radius: 34px;
+    font-size: 20pt; font-weight: 700; color: #03121f;
 }}
-QPushButton#BigRound:hover {{ border-color: {GREEN}; }}
-QPushButton#BigRound:disabled {{ color: {TEXT_FAINT}; }}
+QPushButton#BigRound:hover {{ background: {A}; }}
+QPushButton#BigRound:disabled {{ background: {D["BORDER"]}; color: {D["TEXT_FAINT"]}; }}
 QToolButton#MicButton {{
-    background: transparent; border: none; color: {GREEN}; text-align: left;
+    background: transparent; border: none; color: {A}; text-align: left;
     font-size: 10pt; padding: 4px 6px;
 }}
 QToolButton#MicButton::menu-indicator {{ image: none; width: 0; }}
 QFrame#VSep {{ background: {BORDER}; border: none; }}
 QProgressBar#BlueBar::chunk {{
     border-radius: 4px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1b8fd6, stop:1 {BLUE});
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ACCENT_DARK}, stop:1 {A});
 }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}

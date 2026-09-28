@@ -30,7 +30,7 @@ from singer.ui import theme
 from singer.ui.geometry import midi_name
 
 VERDICT_TEXT = {cc.OK: "совпадает", cc.DIFFERS: "текст другой", cc.UNHEARD: "не распознано"}
-VERDICT_COLOUR = {cc.OK: theme.GREEN, cc.DIFFERS: theme.RED, cc.UNHEARD: theme.TEXT_DIM}
+VERDICT_COLOUR = {cc.OK: theme.SUCCESS, cc.DIFFERS: theme.WARN, cc.UNHEARD: theme.TEXT_DIM}
 
 
 def mmss(ms: float) -> str:

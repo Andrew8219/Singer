@@ -10,10 +10,10 @@ this page only lays them out in the app's look (singer/ui/theme.py).
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
+    QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
@@ -23,25 +23,25 @@ from singer.ui.results import TILE_DEFS
 from singer.ui.song_widgets import ProgressChart, ScoreRing
 
 #: Issue kind -> accent colour of its card title.
-KIND_COLOURS = {
-    "missed": theme.ORANGE, "late": theme.ORANGE, "far": theme.RED,
-    "flat": theme.GOLD, "sharp": theme.GOLD, "off": theme.RED,
-    "unstable": theme.BLUE, "short": theme.BLUE, "long": theme.BLUE,
-    "rhythm": theme.BLUE, "mixed": theme.TEXT_DIM,
+KIND_COLOURS = {   # misses amber, the rest neutral cyan (palette, 2026-09-28)
+    "missed": theme.WARN, "late": theme.WARN, "far": theme.WARN,
+    "flat": theme.WARN, "sharp": theme.WARN, "off": theme.WARN,
+    "unstable": theme.ACCENT, "short": theme.ACCENT, "long": theme.ACCENT,
+    "rhythm": theme.ACCENT, "mixed": theme.TEXT_DIM,
 }
 
 
 def score_colour(score: float | None) -> str:
-    """Strip colour of one phrase: not sung / red / orange / gold / green."""
+    """Strip colour of one phrase: not sung / red / amber / cyan / emerald."""
     if score is None:
         return "#1c2b45"
     if score >= 80:
-        return theme.GREEN
+        return theme.SUCCESS
     if score >= 60:
-        return theme.GOLD
+        return theme.ACCENT
     if score >= 40:
-        return theme.ORANGE
-    return theme.RED
+        return theme.WARN
+    return theme.DANGER
 
 
 def strip_span(marks: list[PhraseMark]) -> tuple[float, float]:
@@ -129,6 +129,31 @@ class PhraseStrip(QWidget):
             inset = 2.0 if i == self._hover else 6.0
             p.drawRoundedRect(QRectF(x0, inset, x1 - x0, h - 2 * inset), 3, 3)
         p.end()
+
+
+#: Cards of the "places with mistakes" list fade in one after another
+#: (user, 2026-09-28: "smooth appearance of cards").
+CARD_FADE_MS = 260
+CARD_FADE_STEP_MS = 70
+
+
+def fade_in(widget: QWidget, delay_ms: int = 0) -> None:
+    """Fade ``widget`` in after ``delay_ms``.  Skipped offscreen (the
+    screenshot tools grab at once and would catch it transparent)."""
+    if QGuiApplication.platformName() == "offscreen":
+        return
+    effect = QGraphicsOpacityEffect(widget)
+    effect.setOpacity(0.0)
+    widget.setGraphicsEffect(effect)
+    anim = QPropertyAnimation(effect, b"opacity", widget)
+    anim.setDuration(CARD_FADE_MS)
+    anim.setStartValue(0.0)
+    anim.setEndValue(1.0)
+    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+    # Drop the effect afterwards: a live opacity effect renders the card
+    # through an offscreen buffer for as long as it exists.
+    anim.finished.connect(lambda w=widget: w.setGraphicsEffect(None))
+    QTimer.singleShot(max(0, int(delay_ms)), anim.start)
 
 
 def _label(text: str, role: str | None = None, wrap: bool = False) -> QLabel:
@@ -246,8 +271,9 @@ class ResultsPage(QWidget):
         self.strip = PhraseStrip()
         self.strip.jump.connect(self.jump.emit)
         strip_l.addWidget(self.strip)
-        strip_l.addWidget(_label("Зелёный — чисто, жёлтый и оранжевый — неточно, красный — мимо, "
-                                 "серый — не пелось. Нажми на фразу, чтобы спеть с неё.",
+        strip_l.addWidget(_label("Зелёный — чисто, бирюзовый — хорошо, янтарный — неточно, "
+                                 "красный — мимо, тёмный — не пелось. Нажми на фразу, "
+                                 "чтобы спеть с неё.",
                                  "faint", wrap=True))
 
         # --- progress over the song's takes (2026-09-27) ------------------------------
@@ -337,7 +363,7 @@ class ResultsPage(QWidget):
         self._good.addWidget(_label("Что получилось", "h2"))
         for s in critique.strengths or ["Пока без явных сильных сторон — всё впереди."]:
             lab = _label(f"✓  {s}", None, wrap=True)
-            lab.setStyleSheet(f"color: {theme.GREEN};" if critique.strengths else "")
+            lab.setStyleSheet(f"color: {theme.SUCCESS};" if critique.strengths else "")
             self._good.addWidget(lab)
         self._good.addStretch(1)
         _clear(self._work)
@@ -371,3 +397,4 @@ class ResultsPage(QWidget):
             b.clicked.connect(lambda _c=False, ms=it.start_ms: self.jump.emit(ms))
             cl.addWidget(b)
             self._issues_box.addWidget(card)
+            fade_in(card, CARD_FADE_STEP_MS * (self._issues_box.count() - 1))

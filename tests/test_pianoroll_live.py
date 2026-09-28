@@ -112,36 +112,36 @@ def test_no_display_offset_in_live_frames():
 @pytest.mark.parametrize("err_cents", [19.9, 20.0, 20.1])
 def test_color_boundary_at_20(err_cents: float):
     """At exactly 20 cents, color transitions from green to yellow."""
-    from singer.ui.pianoroll import COLOR_GREEN, COLOR_YELLOW
+    from singer.ui.pianoroll import COLOR_HIT, COLOR_NEAR
     if err_cents < 20.0:
-        assert _color_for_error(err_cents) == COLOR_GREEN
+        assert _color_for_error(err_cents) == COLOR_HIT
     elif err_cents == 20.0:
-        assert _color_for_error(err_cents) == COLOR_YELLOW
+        assert _color_for_error(err_cents) == COLOR_NEAR
     else:
-        assert _color_for_error(err_cents) == COLOR_YELLOW
+        assert _color_for_error(err_cents) == COLOR_NEAR
 
 
 @pytest.mark.parametrize("err_cents", [49.9, 50.0, 50.1])
 def test_color_boundary_at_50(err_cents: float):
     """At exactly 50 cents, color transitions from yellow to red."""
-    from singer.ui.pianoroll import COLOR_YELLOW, COLOR_RED
+    from singer.ui.pianoroll import COLOR_NEAR, COLOR_MISS
     if err_cents < 50.0:
-        assert _color_for_error(err_cents) == COLOR_YELLOW
+        assert _color_for_error(err_cents) == COLOR_NEAR
     elif err_cents == 50.0:
-        assert _color_for_error(err_cents) == COLOR_RED
+        assert _color_for_error(err_cents) == COLOR_MISS
     else:
-        assert _color_for_error(err_cents) == COLOR_RED
+        assert _color_for_error(err_cents) == COLOR_MISS
 
 
 def _color_for_error(err_cents: float):
-    from singer.ui.pianoroll import COLOR_GREEN, COLOR_YELLOW, COLOR_RED
+    from singer.ui.pianoroll import COLOR_HIT, COLOR_NEAR, COLOR_MISS
     abs_err = abs(err_cents)
     if abs_err < 20.0:
-        return COLOR_GREEN
+        return COLOR_HIT
     elif abs_err < 50.0:
-        return COLOR_YELLOW
+        return COLOR_NEAR
     else:
-        return COLOR_RED
+        return COLOR_MISS
 
 
 # ---------------------------------------------------------------------------
@@ -155,11 +155,11 @@ def test_k_phrase_affects_color():
     err_0 = _error_cents(f0_hz, _expected_hz(midi, k_phrase=0))
     err_m12 = _error_cents(f0_hz, _expected_hz(midi, k_phrase=-12))
 
-    from singer.ui.pianoroll import COLOR_GREEN, COLOR_RED
+    from singer.ui.pianoroll import COLOR_HIT, COLOR_MISS
     # k_phrase=0: expected=440, error=0 → green
-    assert _color_for_error(err_0) == COLOR_GREEN
+    assert _color_for_error(err_0) == COLOR_HIT
     # k_phrase=-12: expected=220, error=1200 cents → red
-    assert _color_for_error(err_m12) == COLOR_RED
+    assert _color_for_error(err_m12) == COLOR_MISS
 
 
 # ---------------------------------------------------------------------------
@@ -307,3 +307,32 @@ def test_no_scoring_in_paint_path():
     source = inspect.getsource(PianoRoll.paintEvent)
     assert "score_note" not in source
     assert "scoring" not in source
+
+# ---- idle roll (2026-09-28): dimmed notes + start hint ---------------------
+
+def _idle_geo(starts):
+    from singer.chart.model import Chart, Phrase
+    from singer.ui.geometry import PianoRollGeometry
+
+    notes = [_make_note(60, start_ms=s, end_ms=s + 400.0) for s in starts]
+    chart = Chart(title="t", artist="a", bpm=120.0, gap_ms=0.0, audio_file="t.wav",
+                  phrases=[Phrase(notes=notes, start_ms=starts[0], end_ms=starts[-1] + 400.0)])
+    return PianoRollGeometry(chart)
+
+
+def test_idle_preview_jumps_to_the_first_line_after_a_long_intro():
+    from singer.ui.pianoroll import IDLE_PREVIEW_LEAD_MS, idle_hint, idle_preview_origin
+
+    geo = _idle_geo([18000.0, 19000.0])
+    origin = idle_preview_origin(geo, 0.0)
+    assert origin == 18000.0 - IDLE_PREVIEW_LEAD_MS
+    assert "0:18" in idle_hint(0.0, origin)
+
+
+def test_idle_preview_stays_put_when_notes_are_visible_or_over():
+    from singer.ui.pianoroll import idle_hint, idle_preview_origin
+
+    geo = _idle_geo([1000.0, 2000.0])
+    assert idle_preview_origin(geo, 0.0) is None
+    assert idle_preview_origin(geo, 60000.0) is None
+    assert idle_hint(0.0, None) == "Нажмите ▶, чтобы начать"

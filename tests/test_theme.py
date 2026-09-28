@@ -18,7 +18,7 @@ def test_initials_and_score():
 
 def test_stylesheet_is_balanced():
     css = theme.stylesheet()
-    assert css.count("{") == css.count("}") and theme.GREEN in css
+    assert css.count("{") == css.count("}") and theme.ACCENT in css
 
 
 def test_light_palette_switch_and_song_screen_stays_dark():
