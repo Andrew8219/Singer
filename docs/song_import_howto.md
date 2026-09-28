@@ -24,6 +24,23 @@
 - Заменённая версия песни не удаляется, а переезжает в `Songs/.trash/`.
 - При ошибке — одна понятная фраза и «Подробнее» с журналом.
 
+## Установка модуля импорта (один раз, с 2026-09-28)
+
+`tools/UltraSinger/` — отдельный git-репозиторий UltraSinger со своим `.venv`,
+в git Singer он не входит. Файлы Singer для него (обёртки запуска, патч
+`ffmpeg_helper.py`) хранятся в `tools/ultrasinger_overlay/` и раскладываются
+командой:
+
+```
+git clone https://github.com/rakuri255/UltraSinger tools/UltraSinger
+git -C tools/UltraSinger checkout e94d94246042e48214286a0e144a4bd25832e60e
+.venv\Scripts\python.exe tools\setup_ultrasinger.py --apply
+```
+
+Без `--apply` скрипт только показывает, чего не хватает. Импорт в приложении
+сам проверяет перед стартом, что есть `.venv` UltraSinger, эти файлы и FFmpeg
+(в PATH или в папке `ffmpeg-7.1-shared` проекта), и говорит, чего не хватает.
+
 Ниже — прежний способ из консоли (работает как раньше).
 
 # Из консоли: tools/make_chart.py

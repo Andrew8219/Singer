@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -101,7 +102,20 @@ def _paths(tmp_path) -> im.ImportPaths:
     us_py = tmp_path / "us_python"
     us_py.write_text("")
     p.ultrasinger_python = us_py
+    us_root = tmp_path / "UltraSinger"
+    us_root.mkdir(exist_ok=True)
+    (us_root / "singer_import_runner.py").write_text("")
+    p.ultrasinger_root = us_root
+    p.ffmpeg_bin = _fake_ffmpeg(tmp_path / "ffmpeg_bin")
     return p
+
+
+def _fake_ffmpeg(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = ".exe" if sys.platform == "win32" else ""
+    for n in ("ffmpeg", "ffprobe"):
+        (folder / f"{n}{exe}").write_bytes(b"")
+    return folder
 
 
 def _audio(tmp_path, name="Egor_Nats_-_MOJJ_DRUG.mp3", data=b"ID3" + b"\x01" * 20000) -> Path:
@@ -269,6 +283,36 @@ def test_missing_ultrasinger_is_explained(tmp_path):
     with pytest.raises(im.ImportFailure) as ei:
         job.run()
     assert "UltraSinger" in ei.value.message
+
+
+def test_missing_singer_runner_in_ultrasinger_points_to_setup(tmp_path):
+    runner = FakeRunner()
+    job, _ = _job(tmp_path, runner)
+    (job.paths.ultrasinger_root / "singer_import_runner.py").unlink()
+    with pytest.raises(im.ImportFailure) as ei:
+        job.run()
+    assert ei.value.step == "check"
+    assert "setup_ultrasinger.py" in ei.value.message
+    assert runner.calls == []
+
+
+def test_missing_ffmpeg_fails_at_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    runner = FakeRunner()
+    job, _ = _job(tmp_path, runner)
+    job.paths.ffmpeg_bin = tmp_path / "no_ffmpeg"
+    with pytest.raises(im.ImportFailure) as ei:
+        job.run()
+    assert ei.value.step == "check"
+    assert "FFmpeg" in ei.value.message
+    assert runner.calls == []
+
+
+def test_project_ffmpeg_goes_on_path_when_none_is_installed(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    job, _ = _job(tmp_path, FakeRunner())
+    job.run()
+    assert os.environ["PATH"].split(os.pathsep)[0] == str(job.paths.ffmpeg_bin)
 
 
 # ---- lyrics only ---------------------------------------------------------

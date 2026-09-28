@@ -122,6 +122,7 @@ class ImportPaths:
     ultrasinger_python: Path
     ultrasinger_root: Path
     singer_python: Path
+    ffmpeg_bin: Path | None = None   # project FFmpeg, used when none is on PATH
 
     @classmethod
     def for_repo(cls, repo: Path = REPO, songs_dir: Path | None = None) -> "ImportPaths":
@@ -136,7 +137,36 @@ class ImportPaths:
             trash_root=songs / ".trash", tools_dir=repo / "tools",
             ultrasinger_python=py, ultrasinger_root=us_root,
             singer_python=Path(sys.executable),
+            ffmpeg_bin=repo / "ffmpeg-7.1-shared" / "ffmpeg-7.1-full_build-shared" / "bin",
         )
+
+
+def _has_ffmpeg(folder: Path | None) -> bool:
+    exe = ".exe" if os.name == "nt" else ""
+    return folder is not None and all((folder / f"{n}{exe}").is_file() for n in ("ffmpeg", "ffprobe"))
+
+
+def ultrasinger_problem(paths: ImportPaths) -> str | None:
+    """What stops UltraSinger from running, in plain words; None = ready.
+
+    Checked before the long steps start, so a broken setup is reported in
+    the first second instead of after a failed child process.  UltraSinger
+    finds ffmpeg/ffprobe on PATH only; when they are not there but the
+    project has its own FFmpeg, that folder is put in front of PATH (the
+    child inherits it).
+    """
+    if not paths.ultrasinger_python.exists():
+        return ("Не найден модуль импорта (tools/UltraSinger/.venv). "
+                "Установи UltraSinger по docs/song_import_howto.md.")
+    if not (paths.ultrasinger_root / "singer_import_runner.py").is_file():
+        return ("В папке tools/UltraSinger нет файлов Singer для импорта. "
+                "Запусти: .venv\\Scripts\\python.exe tools\\setup_ultrasinger.py --apply")
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        if not _has_ffmpeg(paths.ffmpeg_bin):
+            return ("Не найден FFmpeg — без него аудио не читается. Установи FFmpeg "
+                    "или распакуй его в папку ffmpeg-7.1-shared в проекте.")
+        os.environ["PATH"] = str(paths.ffmpeg_bin) + os.pathsep + os.environ.get("PATH", "")
+    return None
 
 
 @dataclass
@@ -535,10 +565,9 @@ class ImportJob(_JobBase):
         target = p.songs_dir / self.name
         if target.exists() and not r.replace_existing:
             raise ImportFailure(f"Песня «{self.name}» уже есть в библиотеке.", "check")
-        if not p.ultrasinger_python.exists():
-            raise ImportFailure(
-                "Не найден модуль импорта (tools/UltraSinger/.venv). "
-                "Установи UltraSinger по docs/song_import_howto.md.", "check")
+        problem = ultrasinger_problem(p)
+        if problem:
+            raise ImportFailure(problem, "check")
         if r.lyrics_text is not None and r.lyrics_text.strip() and not lyrics_line_count(r.lyrics_text):
             raise ImportFailure("В тексте песни нет ни одной строки со словами.", "check")
         self._check_cancel()
