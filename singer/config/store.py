@@ -31,8 +31,10 @@ class ConfigStore:
         root = _repo_root()
         self.default_path = Path(default_path) if default_path is not None \
             else root / "config" / "default.yaml"
-        self.devices_path = Path(devices_path) if devices_path is not None \
-            else root / "config" / "devices.yaml"
+        if devices_path is None:
+            from singer.paths import devices_path as _devices_path
+            devices_path = _devices_path()
+        self.devices_path = Path(devices_path)
 
         # encoding is explicit: default.yaml carries Russian comments and
         # Windows would otherwise decode it as cp1251.

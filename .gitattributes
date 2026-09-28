@@ -1,2 +1,4 @@
 # git apply needs the patch bytes as made (tools/setup_ultrasinger.py)
 *.patch -text
+# macOS launcher must keep LF line endings (bash)
+*.command text eol=lf

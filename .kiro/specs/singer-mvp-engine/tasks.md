@@ -620,6 +620,28 @@ The implementation follows a strict order where each module is built with tests 
 ## Notes
 
 - Tasks marked with `*` are optional test tasks that may be deferred. Tasks 2.4, 15.3 and 15.4 are NOT optional: they constitute the MVP acceptance criteria referenced by task 17.3 and must pass before the MVP is considered complete.
+- Session log 2026-09-28, part 6 — packaged app (exe / app), user's icon:
+  * singer/paths.py: frozen app writes nothing next to the program —
+    library Documents/Singer/Songs, calibration + log in ~/.singer;
+    settings keys songs_dir / ultrasinger_dir (Настройки: «Папка с
+    песнями», «Импорт песен (UltraSinger)»).  From source nothing moved.
+    macOS bundle: config/ and tools/ in Contents/Resources.
+  * singer/app.py: rotating log ~/.singer/singer.log, uncaught errors ->
+    log + message box, window/taskbar icon, `--run-tool script.py` so
+    Singer.exe runs tools/lyrics_chart.py for song import
+    (importer.tool_command); windowed stdout/stderr reattached to pipes.
+  * tools/build_exe.py: icon, assets, import tools next to the exe, no
+    copy of this computer's devices.yaml, optional stacks excluded
+    (librosa, onnxruntime, scipy, torch...) -> 157 MB; macOS: Info.plist
+    microphone text + ad-hoc re-sign.  Built and run here: --run-tool
+    (exit code, stderr, numpy, lyrics_chart --help), app start with an
+    isolated profile (log, library folder), a real song and the settings
+    page rendered inside Singer.exe.
+  * tools/make_icon.py: user's picture -> singer/assets (png, ico, icns;
+    backdrop and corners cut out).  tools/singer.iss: per-user installer
+    (Inno Setup, compiled in CI).  .github/workflows/build.yml: Windows
+    exe + installer + zip, macOS app zip, release on a v* tag.
+    Not verified here: the CI run itself and the Mac build (no Mac).
 - Session log 2026-09-28, part 5 — warm-up and self rating:
   * Warm-up (review idea 6, 7236478): Инструменты / ⚙ -> «Разминка: держи
     ноту…».  singer/warmup.py (Qt-free): round 1 locks the first steady

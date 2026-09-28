@@ -1,0 +1,92 @@
+# Build Singer for Windows and macOS (2026-09-28).
+#
+# Run by hand: Actions -> "Build Singer" -> Run workflow  (files appear as
+# the run's artifacts), or push a version tag:
+#     git tag v0.1.0 && git push origin v0.1.0
+# which also publishes a GitHub Release with the installer and the zips.
+# The version in the file names comes from pyproject.toml.
+
+name: Build Singer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          # runtime needs only; the optional pitch backends (librosa,
+          # onnxruntime...) are left out of the build anyway
+          python -m pip install "PySide6>=6.5.0" "sounddevice>=0.4.6" "soundfile>=0.12.1" "numpy>=1.24.0" "pyyaml>=6.0" pyinstaller
+          python -m pip install -e . --no-deps
+      - name: Build Singer.exe
+        run: python tools/build_exe.py
+      - name: Smoke test (the packaged Python runs a tool)
+        shell: bash
+        run: |
+          dist/Singer/Singer.exe --run-tool dist/Singer/tools/lyrics_chart.py --help | head -3
+      - name: Installer (Inno Setup, preinstalled on the runner)
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" tools\singer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: singer-windows
+          path: |
+            dist/Singer-*-windows.zip
+            dist/Singer-*-setup.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          # runtime needs only; the optional pitch backends (librosa,
+          # onnxruntime...) are left out of the build anyway
+          python -m pip install "PySide6>=6.5.0" "sounddevice>=0.4.6" "soundfile>=0.12.1" "numpy>=1.24.0" "pyyaml>=6.0" pyinstaller
+          python -m pip install -e . --no-deps
+      - name: Build Singer.app
+        run: python tools/build_exe.py
+      - name: Smoke test (the packaged Python runs a tool)
+        run: |
+          dist/Singer.app/Contents/MacOS/Singer --run-tool dist/Singer.app/Contents/Resources/tools/lyrics_chart.py --help | head -3
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" dist/Singer.app/Contents/Info.plist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: singer-macos
+          path: dist/Singer-*-macos.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" out/* \
+            --repo "${GITHUB_REPOSITORY}" --title "Singer ${GITHUB_REF_NAME}" \
+            --notes "Windows: Singer-*-setup.exe (установщик) или zip. macOS: zip с Singer.app — при первом запуске правый клик → «Открыть» (приложение не подписано Apple)."

@@ -23,7 +23,8 @@ from singer.audio.calibration import (
     read_latency_from_yaml,
 )
 
-from singer.ui.window.support import _load_config_store, _project_root
+from singer.paths import devices_path
+from singer.ui.window.support import _load_config_store
 
 logger = logging.getLogger("singer.ui.main_window")
 
@@ -150,7 +151,7 @@ class CalibrationWizard(QDialog):
         title = QLabel(
             "Калибровка задержки ввода\n"
             "Измеряется круговая задержка: вывод колонок + воздух + вход микрофона.\n"
-            "Значение сохраняется в config/devices.yaml отдельно для каждой "
+            "Значение сохраняется в настройках отдельно для каждой "
             "пары (устройство, частота, размер блока)."
         )
         title.setWordWrap(True)
@@ -223,7 +224,7 @@ class CalibrationWizard(QDialog):
         store = _load_config_store()
         cfg = store.get("calibration") or {}
 
-        yaml_path = _project_root() / "config" / "devices.yaml"
+        yaml_path = devices_path()
         return LatencyCalibrator(
             sample_rate=self._sr,
             blocksize=self._blocksize,
@@ -289,7 +290,7 @@ class CalibrationWizard(QDialog):
         )
 
         if result.saved:
-            self._log("✅ Сохранено в config/devices.yaml.")
+            self._log("✅ Сохранено.")
             status = (
                 "✅ Калибровка <b>сохранена</b>.\n"
                 f"Круговая задержка (используется как input_latency_ms): "
@@ -347,7 +348,7 @@ def has_calibration_for(
     blocksize: int,
 ) -> bool:
     """True iff a loopback value is already stored for the (device, sr, bs) key."""
-    yaml_path = _project_root() / "config" / "devices.yaml"
+    yaml_path = devices_path()
     return (
         read_latency_from_yaml(yaml_path, device_id, device_name, sample_rate, blocksize)
         is not None

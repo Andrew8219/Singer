@@ -30,7 +30,6 @@ from singer.ui.window.support import (
     REFRESH_HZ,
     LIVE_SCORE_TAU_S,
     _smooth_live_numbers,
-    _project_root,
     _load_config_store,
 )
 
@@ -100,7 +99,9 @@ class LiveTakeMixin:
             QMessageBox.warning(self, "Live недоступен", f"{exc}")
             return
         try:
-            yaml_path = _project_root() / "config" / "devices.yaml"
+            from singer.paths import devices_path
+
+            yaml_path = devices_path()
             latency = read_latency_from_yaml(yaml_path, dev_id, dev_name, sr, bs)
         except Exception:
             latency = None

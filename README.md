@@ -60,6 +60,26 @@ pip install -e .[dev]
 python -m singer
 ```
 
+Двойной клик: `Singer.bat` (Windows), `Singer.command` (Mac, см. `docs/mac_setup.md`).
+
+## Готовое приложение (Windows / Mac)
+
+- **Сборка у себя:** `pip install pyinstaller`, затем `python tools/build_exe.py` →
+  `dist/Singer/Singer.exe` (на Mac — `dist/Singer.app`) и zip. Собирается на
+  той системе, для которой нужно.
+- **Сборка на GitHub:** Actions → «Build Singer» → Run workflow: Windows-установщик
+  (`Singer-…-setup.exe`, без прав администратора), zip для Windows и zip с
+  `Singer.app`. Тег `v…` (`git tag v0.1.0 && git push origin v0.1.0`) ещё и
+  публикует релиз.
+- **Где данные у готового приложения:** песни — `Документы/Singer/Songs`
+  (меняется в Настройках), настройки, исполнения, калибровка и журнал
+  (`singer.log`) — `~/.singer`. Удаление или обновление программы их не трогает.
+- **Импорт песен** в готовом приложении работает, если установлен UltraSinger
+  (`docs/song_import_howto.md`) и его папка указана в Настройки → «Импорт песен»;
+  без него поются песни, которые уже есть в библиотеке.
+- **Иконка:** `tools/make_icon.py картинка` пересобирает `singer/assets/`
+  (png, ico, icns).
+
 ## Калибровка входной задержки
 
 Заявленная PortAudio/драйвером задержка на этом компьютере не соответствует

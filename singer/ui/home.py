@@ -271,6 +271,8 @@ class HomeScreen(QWidget):
     theme_changed = Signal(bool)               # True = dark
     first_run_requested = Signal()
     calibration_requested = Signal()
+    songs_dir_requested = Signal()             # settings: choose the library folder
+    ultrasinger_dir_requested = Signal()       # settings: where UltraSinger is installed
 
     def __init__(self, songs_dir: Path, db_path: Path | None = None, parent=None,
                  prefs: LibraryPrefs | None = None, durations_path: Path = DURATIONS_PATH):
@@ -573,8 +575,28 @@ class HomeScreen(QWidget):
         c = _button("Калибровать…")
         c.clicked.connect(self.calibration_requested.emit)
         card("Калибровка задержки", "Чтобы картинка и звук совпадали с голосом.", c)
+        d = _button("Выбрать…")
+        d.clicked.connect(self.songs_dir_requested.emit)
+        self.songs_dir_text = _label("", "dim")
+        self.songs_dir_text.setWordWrap(True)
+        card("Папка с песнями", "Где лежит библиотека: папка на песню (минус, чарт, текст).", d)
+        lay.itemAt(lay.count() - 1).widget().layout().itemAt(0).layout().addWidget(self.songs_dir_text)
+        u = _button("Указать папку…")
+        u.clicked.connect(self.ultrasinger_dir_requested.emit)
+        self.ultrasinger_text = _label("", "dim")
+        self.ultrasinger_text.setWordWrap(True)
+        card("Импорт песен (UltraSinger)", "Импорт из mp3 работает через UltraSinger — "
+             "отдельную установку со своим Python (docs/song_import_howto.md).", u)
+        lay.itemAt(lay.count() - 1).widget().layout().itemAt(0).layout().addWidget(self.ultrasinger_text)
         lay.addStretch(1)
         return page
+
+    def set_paths_info(self, songs_dir, ultrasinger_dir, ultrasinger_ready: bool) -> None:
+        """Settings page: the library folder and the import (UltraSinger) state."""
+        self.songs_dir_text.setText(str(songs_dir))
+        self.ultrasinger_text.setText(
+            f"Найден: {ultrasinger_dir}" if ultrasinger_ready
+            else f"Не найден ({ultrasinger_dir}) — песни можно петь, импорт недоступен.")
 
     def _menu_button_for(self, pill: QToolButton) -> QToolButton:
         """A settings-page twin of a header pill: same menu, same text."""

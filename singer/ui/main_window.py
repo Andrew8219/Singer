@@ -236,8 +236,11 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
 
         central = self._build_song_screen()
         # Home (library) and the song screen share the window.
-        self._import_paths = song_importer.ImportPaths.for_repo(_project_root())
+        self._rebuild_import_paths()   # library + UltraSinger folders (settings)
         self.home = HomeScreen(self._import_paths.songs_dir, db_path=_take_db_path())
+        self.home.songs_dir_requested.connect(self._choose_songs_dir)
+        self.home.ultrasinger_dir_requested.connect(self._choose_ultrasinger_dir)
+        self._update_paths_info()
         self.home.song_chosen.connect(self._sing_chart)
         self.home.import_requested.connect(self.open_import)
         self.home.lyrics_requested.connect(self._open_lyrics)

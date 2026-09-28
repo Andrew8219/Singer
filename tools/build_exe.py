@@ -1,26 +1,39 @@
-"""Build Singer as a Windows program: dist/Singer/Singer.exe + a zip (2026-09-27).
+"""Build Singer as a program: Windows Singer.exe or macOS Singer.app (2026-09-27/28).
 
-Run from the repo root with Singer's venv:
+Run from the repo root with Singer's venv (on the system you build FOR —
+PyInstaller does not cross-compile):
     .venv\\Scripts\\python.exe -m pip install pyinstaller      (once)
     .venv\\Scripts\\python.exe tools\\build_exe.py
 
-Result:
+Result (Windows):
     dist/Singer/Singer.exe      the app (double click); no Python needed
-    dist/Singer/config/         the settings files (edit them there)
-    dist/Singer/Songs/          the library of that copy (empty; copy songs in)
-    dist/Singer-<version>.zip   the folder, zipped, to hand to someone
+    dist/Singer/config/         default settings (read only; no calibration of
+                                this computer — it lives in ~/.singer)
+    dist/Singer/tools/          the scripts song import runs (--run-tool)
+    dist/Singer-<version>-windows.zip
+Result (macOS):
+    dist/Singer.app             with the microphone permission text
+                                (config/, tools/ in Contents/Resources)
+    dist/Singer-<version>-macos.zip
 
-What the packaged app does NOT include: song IMPORT (it needs the
-UltraSinger environment with Demucs / WhisperX in tools/UltraSinger, several
-GB).  Import songs from the source install and copy the song folders into
-dist/Singer/Songs.  Settings (~/.singer) and takes are shared with the
-source install on the same computer.
+What the app writes goes to the user's folders, never next to the program
+(singer/paths.py): the library to Documents/Singer/Songs (changeable in
+Настройки), settings / takes / calibration / log to ~/.singer.
+
+Song IMPORT needs UltraSinger (Demucs + WhisperX, several GB, its own
+Python): install it once (docs/song_import_howto.md) and point Singer to
+it in Настройки → «Импорт песен»; without it the app sings songs that are
+already in the library.  tools/singer.iss makes a Windows installer from
+dist/Singer (Inno Setup).
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import plistlib
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,6 +50,18 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
+#: Scripts song import runs through ``Singer.exe --run-tool`` (and their helpers).
+IMPORT_TOOLS = ("lyrics_chart.py", "make_chart.py", "clean_chart_pitches.py")
+
+#: Optional pitch backends and science stacks the app never imports at the
+#: top level (singer/pitch/backend_extra.py imports them lazily): leaving
+#: them out keeps the build hundreds of MB smaller.
+EXCLUDES = ("tkinter", "pytest", "hypothesis", "librosa", "onnxruntime", "aubio", "scipy",
+            "numba", "llvmlite", "sklearn", "torch", "matplotlib", "pandas", "IPython")
+
+MIC_TEXT = ("Singer слушает твой голос, чтобы оценить пение. "
+            "Звук обрабатывается только на этом компьютере.")
+
 
 def version() -> str:
     for line in (REPO / "pyproject.toml").read_text(encoding="utf-8").splitlines():
@@ -45,26 +70,70 @@ def version() -> str:
     return "0"
 
 
+def platform_tag() -> str:
+    return "macos" if sys.platform == "darwin" else "windows" if os.name == "nt" else "linux"
+
+
 def pyinstaller_args(launcher: Path, dist: Path, work: Path) -> list[str]:
-    return [
+    assets = REPO / "singer" / "assets"
+    icon = assets / ("singer.icns" if sys.platform == "darwin" else "singer.ico")
+    args = [
         str(launcher),
         "--name", "Singer",
         "--noconfirm",
-        "--windowed",                 # no console window
+        "--windowed",                 # no console window (a .app bundle on macOS)
         "--onedir",                   # a folder: starts fast, config next to the exe
         "--distpath", str(dist),
         "--workpath", str(work),
         "--specpath", str(work),
+        "--icon", str(icon),
+        "--add-data", f"{assets}{os.pathsep}singer/assets",
         "--collect-submodules", "singer",
         "--hidden-import", "sounddevice",
         "--hidden-import", "soundfile",
-        "--exclude-module", "tkinter",
-        "--exclude-module", "pytest",
     ]
+    if sys.platform == "darwin":
+        args += ["--osx-bundle-identifier", "app.singer.karaoke"]
+    for mod in EXCLUDES:
+        args += ["--exclude-module", mod]
+    return args
+
+
+def app_folder(dist: Path) -> Path:
+    """Where config/ and tools/ go: next to Singer.exe, or the .app's
+    Contents/Resources (singer.paths.app_root finds them there)."""
+    if sys.platform == "darwin":
+        return dist / "Singer.app" / "Contents" / "Resources"
+    return dist / "Singer"
+
+
+def add_files(folder: Path) -> None:
+    cfg = folder / "config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO / "config" / "default.yaml", cfg / "default.yaml")
+    tools = folder / "tools"
+    tools.mkdir(exist_ok=True)
+    for name in IMPORT_TOOLS:
+        shutil.copy2(REPO / "tools" / name, tools / name)
+
+
+def mac_microphone_permission(app: Path) -> None:
+    """Without NSMicrophoneUsageDescription macOS hands the app silence —
+    "Singer does not hear me".  Then re-sign ad hoc: editing Info.plist
+    breaks PyInstaller's signature and Apple silicon refuses unsigned code."""
+    plist_path = app / "Contents" / "Info.plist"
+    with plist_path.open("rb") as f:
+        info = plistlib.load(f)
+    info["NSMicrophoneUsageDescription"] = MIC_TEXT
+    info["CFBundleShortVersionString"] = version()
+    info["CFBundleDisplayName"] = "Singer"
+    with plist_path.open("wb") as f:
+        plistlib.dump(info, f)
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Собрать Singer.exe")
+    ap = argparse.ArgumentParser(description="Собрать Singer (exe / app)")
     ap.add_argument("--no-zip", action="store_true", help="не упаковывать в zip")
     args = ap.parse_args(argv)
     try:
@@ -78,13 +147,17 @@ def main(argv: list[str] | None = None) -> int:
     launcher = build / "singer_launcher.py"
     launcher.write_text(LAUNCHER, encoding="utf-8")
     pyi.run(pyinstaller_args(launcher, dist, build / "pyinstaller"))
-    app = dist / "Singer"
-    shutil.copytree(REPO / "config", app / "config", dirs_exist_ok=True)
-    (app / "Songs").mkdir(exist_ok=True)
-    (app / "Songs" / "lyrics").mkdir(exist_ok=True)
-    print(f"\nГотово: {app / 'Singer.exe'}")
+    folder = app_folder(dist)
+    add_files(folder)
+    if sys.platform == "darwin":
+        mac_microphone_permission(dist / "Singer.app")
+        base = "Singer.app"
+    else:
+        base = "Singer"
+    print(f"\nГотово: {dist / base}")
     if not args.no_zip:
-        z = shutil.make_archive(str(dist / f"Singer-{version()}"), "zip", root_dir=dist, base_dir="Singer")
+        z = shutil.make_archive(str(dist / f"Singer-{version()}-{platform_tag()}"), "zip",
+                                root_dir=dist, base_dir=base)
         print(f"Архив:  {z}")
     return 0
 

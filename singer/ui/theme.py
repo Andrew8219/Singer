@@ -17,10 +17,10 @@ SUCCESS = "#2ee59d"       # emerald: hits, success, golden notes, records
 WARN = "#ffb547"          # amber: misses, warnings
 DANGER = "#ff5470"        # red: critical errors only (and the favourite heart)
 
-FONT_FAMILY = '"Segoe UI", "Inter", "Arial"'
+FONT_FAMILY = '"Segoe UI", "Inter", "Helvetica Neue", "Arial"'
 #: Numbers read as data (time, cents, percent, scores): fixed-width digits
 #: line up and do not jitter while they change.
-MONO_FAMILY = '"Cascadia Mono", "Consolas", "Courier New", monospace'
+MONO_FAMILY = '"Cascadia Mono", "Consolas", "Menlo", "Courier New", monospace'
 
 #: The song screen (piano roll, results) is always dark — the roll paints
 #: its own dark colours; the library and dialogs follow the theme switch.

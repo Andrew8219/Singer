@@ -22,6 +22,52 @@ logger = logging.getLogger("singer.ui.main_window")
 
 class LibraryMixin:
 
+    # ---- where the library and the importer are (2026-09-28) ----------------
+
+    def _rebuild_import_paths(self) -> None:
+        """Library folder / UltraSinger folder from the settings (singer.paths)."""
+        from singer import paths
+        from singer.library.importer import ImportPaths
+        from singer.ui.window.support import _project_root
+
+        self._import_paths = ImportPaths.for_repo(
+            _project_root(), songs_dir=paths.songs_dir(self._settings),
+            ultrasinger_root=paths.ultrasinger_dir(self._settings))
+        try:
+            self._import_paths.songs_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            logger.warning("library folder cannot be created: %s", self._import_paths.songs_dir)
+        home = getattr(self, "home", None)
+        if home is not None:
+            home.songs_dir = self._import_paths.songs_dir
+            home.refresh()
+            self._update_paths_info()
+
+    def _update_paths_info(self) -> None:
+        p = self._import_paths
+        ready = p.ultrasinger_python.exists() and (p.ultrasinger_root / "singer_import_runner.py").is_file()
+        self.home.set_paths_info(p.songs_dir, p.ultrasinger_root, ready)
+
+    def _choose_songs_dir(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Папка с песнями", str(self._import_paths.songs_dir))
+        if d:
+            self._settings["songs_dir"] = d
+            self._save_settings()
+            self._rebuild_import_paths()
+
+    def _choose_ultrasinger_dir(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Папка UltraSinger", str(self._import_paths.ultrasinger_root))
+        if not d:
+            return
+        self._settings["ultrasinger_dir"] = d
+        self._save_settings()
+        self._rebuild_import_paths()
+        if not self._import_paths.ultrasinger_python.exists():
+            QMessageBox.information(
+                self, "UltraSinger",
+                "В этой папке нет окружения UltraSinger (.venv). Установи его по "
+                "docs/song_import_howto.md — до тех пор импорт недоступен.")
+
     # ---- home / library / import -----------------------------------------
 
     def show_home(self) -> None:

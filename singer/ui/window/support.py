@@ -76,8 +76,9 @@ def _project_root() -> Path:
 
 
 def _load_config_store() -> ConfigStore:
-    root = _project_root()
-    return ConfigStore(root / "config" / "default.yaml", root / "config" / "devices.yaml")
+    from singer.paths import devices_path
+
+    return ConfigStore(_project_root() / "config" / "default.yaml", devices_path())
 
 
 def _mmss(ms: float) -> str:

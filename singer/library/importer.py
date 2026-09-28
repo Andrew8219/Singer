@@ -125,9 +125,10 @@ class ImportPaths:
     ffmpeg_bin: Path | None = None   # project FFmpeg, used when none is on PATH
 
     @classmethod
-    def for_repo(cls, repo: Path = REPO, songs_dir: Path | None = None) -> "ImportPaths":
-        songs = songs_dir or repo / "Songs"
-        us_root = repo / "tools" / "UltraSinger"
+    def for_repo(cls, repo: Path = REPO, songs_dir: Path | None = None,
+                 ultrasinger_root: Path | None = None) -> "ImportPaths":
+        songs = Path(songs_dir) if songs_dir else repo / "Songs"
+        us_root = Path(ultrasinger_root) if ultrasinger_root else repo / "tools" / "UltraSinger"
         py = us_root / ".venv" / "Scripts" / "python.exe"
         if not py.exists():
             py = us_root / ".venv" / "bin" / "python"
@@ -403,6 +404,19 @@ class SubprocessRunner:
 # The jobs
 # ---------------------------------------------------------------------------
 
+def tool_command(paths: ImportPaths, name: str) -> list[str]:
+    """Command line that runs ``tools/<name>.py`` with Singer's Python.
+
+    From source: ``python tools/<name>.py``.  In the packaged app
+    sys.executable is Singer.exe itself, which runs a script handed to it
+    with ``--run-tool`` (tools/build_exe.py puts the scripts next to it).
+    """
+    script = str(paths.tools_dir / f"{name}.py")
+    if getattr(sys, "frozen", False):
+        return [str(paths.singer_python), "--run-tool", script]
+    return [str(paths.singer_python), script]
+
+
 def _load_tool(name: str, tools_dir: Path):
     """Import tools/<name>.py as a module (make_chart: metadata/pitch helpers)."""
     if str(tools_dir) not in sys.path:
@@ -514,7 +528,7 @@ class _JobBase:
                 if key in line:
                     self._set("lyrics", RUNNING, frac)
 
-        cmd = [str(self.paths.singer_python), str(self.paths.tools_dir / "lyrics_chart.py"), name,
+        cmd = tool_command(self.paths, "lyrics_chart") + [name,
                "--songs-dir", str(work_songs), "--lyrics-dir", str(lyrics_dir),
                "--cache-dir", str(cache_dir), "--report", str(report_path),
                "--lang", language, "--strict"]
