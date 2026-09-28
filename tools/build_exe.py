@@ -132,7 +132,18 @@ def mac_microphone_permission(app: Path) -> None:
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
 
 
+def utf8_console() -> None:
+    """Russian messages on any console: a GitHub Windows runner's Python
+    writes cp1252 and "Готово" raised UnicodeEncodeError after a good build."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    utf8_console()
     ap = argparse.ArgumentParser(description="Собрать Singer (exe / app)")
     ap.add_argument("--no-zip", action="store_true", help="не упаковывать в zip")
     args = ap.parse_args(argv)

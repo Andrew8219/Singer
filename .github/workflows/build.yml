@@ -16,12 +16,17 @@ on:
 permissions:
   contents: write
 
+env:
+  # Russian text in the build scripts' output (Windows runners default to cp1252)
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+
 jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - name: Install
@@ -37,11 +42,14 @@ jobs:
         shell: bash
         run: |
           dist/Singer/Singer.exe --run-tool dist/Singer/tools/lyrics_chart.py --help | head -3
-      - name: Installer (Inno Setup, preinstalled on the runner)
+      - name: Installer (Inno Setup)
         shell: pwsh
         run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" tools\singer.iss
+          & $iscc "/DAppVersion=$v" tools\singer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: singer-windows
@@ -52,8 +60,8 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - name: Install
