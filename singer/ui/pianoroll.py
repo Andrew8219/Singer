@@ -30,6 +30,8 @@ from singer.ui import lyrics
 from singer.ui.geometry import PianoRollGeometry, ViewConfig, midi_name
 from singer.ui.smoothing import trail_runs
 from singer.ui.octave_fold import (
+    CONTINUITY_SEMITONES,
+    fold_continuous,
     fold_to_reference,
     folded_error_cents,
     reference_midi_at,
@@ -497,6 +499,7 @@ class PianoRoll(QWidget):
         self._fold = bool(display_octave_fold)
         self._fold_hyst = float(fold_hysteresis_semitones)
         self._ball_shift: int | None = None
+        self._ball_prev_raw: float | None = None   # for fold_continuous
         # Colour bands (green, yellow, ball-hit) in cents — per difficulty
         # level (config levels.<id>.display); display only, never scoring.
         self._bands: tuple[float, float, float] = (20.0, 50.0, BALL_CORRECT_CENTS)
@@ -560,6 +563,7 @@ class PianoRoll(QWidget):
         choice.  The painted line stays — a rewind must not erase it."""
         self._ball.reset()
         self._ball_shift = None
+        self._ball_prev_raw = None
 
     def append_live_frame_sorted(self, song_time_ms: float, f0_hz: float, voiced: bool) -> None:
         """append_live_frame that keeps the history sorted after a seek."""
@@ -613,6 +617,7 @@ class PianoRoll(QWidget):
         self._live.clear()
         self._ball.reset()
         self._ball_shift = None
+        self._ball_prev_raw = None
         for lf in frames:
             self._live.append(lf.song_time_ms, lf.f0_hz, lf.voiced)
             self._ball.update(lf.song_time_ms, lf.f0_hz, lf.voiced)
@@ -645,14 +650,26 @@ class PianoRoll(QWidget):
         note = geo.active_note(t) if t is not None else None
         ref = reference_midi_at(geo, t) if (self._fold and t is not None) else None
         if ref is not None:
-            midi, shift = fold_to_reference(raw, ref, self._ball_shift, self._fold_hyst)
+            midi, shift = fold_continuous(raw, ref, getattr(self, "_ball_prev_raw", None),
+                                          self._ball_shift, self._fold_hyst)
             if commit:
                 self._ball_shift = shift
+                self._ball_prev_raw = raw
             if note is None or not note.is_pitched:
                 return midi, None
             return midi, 100.0 * (midi - note.midi)
+        prev_raw = getattr(self, "_ball_prev_raw", None)
+        if (self._fold and self._ball_shift is not None and prev_raw is not None
+                and abs(raw - prev_raw) <= CONTINUITY_SEMITONES):
+            # Between phrases a voice that is still going keeps the octave
+            # it had (the video: a held note across two lines jumped an
+            # octave at the line break, k_phrase and the fold disagreeing).
+            if commit:
+                self._ball_prev_raw = raw
+            return raw + 12.0 * self._ball_shift, None
         if commit:
             self._ball_shift = None
+            self._ball_prev_raw = None
         midi = raw - self._k_phrase
         if note is None:
             return midi, None
@@ -662,20 +679,29 @@ class PianoRoll(QWidget):
     def _tail_display(self, geo) -> list[tuple[float, float]]:
         """(time, midi to draw) for the ball's trail, oldest first.
 
-        Folded dot by dot against the note at each dot's own time, with
-        the same hysteresis carried along the trail, so the trail and the
-        ball never disagree about the octave.
+        Folded dot by dot against the note at each dot's own time, walking
+        BACK from the newest dot with the ball's own octave choice, and a
+        continuous voice keeps its octave (fold_continuous) — so the trail
+        ends exactly where the ball is and a held note is one flat line.
         """
         out: list[tuple[float, float]] = []
-        shift: int | None = None
-        for t, m in self._ball.tail:
+        shift: int | None = getattr(self, "_ball_shift", None)
+        prev: float | None = getattr(self, "_ball_prev_raw", None)
+        for t, m in reversed(self._ball.tail):
             ref = reference_midi_at(geo, t) if self._fold else None
             if ref is None:
+                if (self._fold and shift is not None and prev is not None
+                        and abs(float(m) - prev) <= CONTINUITY_SEMITONES):
+                    out.append((float(t), float(m) + 12.0 * shift))   # same rule as the ball
+                    prev = float(m)
+                    continue
                 out.append((float(t), float(m) - self._k_phrase))
-                shift = None
+                shift, prev = None, None
                 continue
-            fm, shift = fold_to_reference(float(m), ref, shift, self._fold_hyst)
+            fm, shift = fold_continuous(float(m), ref, prev, shift, self._fold_hyst)
+            prev = float(m)
             out.append((float(t), fm))
+        out.reverse()
         return out
 
     def _line_error_cents(self, f0_hz: float, note_midi: int) -> float:
@@ -999,7 +1025,10 @@ class PianoRoll(QWidget):
             for t, m in run:
                 tx = geo.time_to_x(float(t), self._now_ms, width) + GUTTER_W_PX
                 if GUTTER_W_PX <= tx <= width:
-                    pts.append((tx, geo.midi_to_y(float(m), height)))
+                    # kept inside the roll: a pitch outside the drawn range
+                    # rides its edge instead of crossing the lyrics
+                    ty = min(max(geo.midi_to_y(float(m), height), 0.0), float(rest_y))
+                    pts.append((tx, ty))
             if len(pts) >= 2:
                 runs.append(pts)
         if runs and drop < 1.0:
@@ -1010,7 +1039,8 @@ class PianoRoll(QWidget):
             # falls from there when the voice stops.
             end_x, end_y = runs[-1][-1]
             x = int(end_x)
-            y = end_y + (rest_y - min(end_y, rest_y)) * drop
+            end_y = min(max(end_y, float(BALL_RADIUS_PX)), float(rest_y))
+            y = end_y + (rest_y - end_y) * drop
         y = int(y)
         for pts in (runs if drop < 1.0 else []):
             path = QPainterPath()

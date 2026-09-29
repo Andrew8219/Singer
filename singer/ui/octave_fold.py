@@ -89,3 +89,41 @@ def folded_error_cents(midi: float, ref_midi: float) -> float:
     """Error in cents after the nearest-octave fold, in [-600, 600]."""
     folded, _ = fold_to_reference(midi, ref_midi)
     return 100.0 * (folded - ref_midi)
+
+
+#: Sung pitch moving by less than this since the previous reading counts as
+#: the same continuous voice: its octave choice is kept (2026-09-28).
+CONTINUITY_SEMITONES = 2.0
+
+
+def fold_continuous(
+    midi: float,
+    ref_midi: float,
+    prev_midi: float | None,
+    prev_shift: int | None,
+    hysteresis_semitones: float = 0.0,
+    continuity_semitones: float = CONTINUITY_SEMITONES,
+) -> tuple[float, int]:
+    """:func:`fold_to_reference`, but a continuous voice keeps its octave.
+
+    User video 2026-09-28: holding one steady B2 over a line F4 -> E4 -> D4
+    made the ball jump between B4 and B3 — the fold followed each new
+    reference note, and B is a tritone from F, so the "nearest" octave
+    changed with the melody, not with the voice.  While the sung pitch
+    stays within ``continuity_semitones`` of the previous reading, the
+    previous octave stays; a jump of whole octaves is a tracker slip and is
+    undone; a new decision is made only after a real leap or a fresh start
+    (``prev_midi`` / ``prev_shift`` None).
+    """
+    if prev_shift is not None and prev_midi is not None:
+        d = float(midi) - float(prev_midi)
+        if abs(d) <= continuity_semitones:
+            return float(midi) + 12.0 * prev_shift, int(prev_shift)
+        k = round(d / 12.0)
+        if k != 0 and abs(d - 12.0 * k) <= continuity_semitones:
+            # a jump of whole octaves: a tracker slip -> the drawn pitch stays
+            # where the voice was (the nearest-octave rule cannot tell which
+            # side is right when the note is a tritone from the reference)
+            shift = int(prev_shift) - int(k)
+            return float(midi) + 12.0 * shift, shift
+    return fold_to_reference(midi, ref_midi, prev_shift, hysteresis_semitones)

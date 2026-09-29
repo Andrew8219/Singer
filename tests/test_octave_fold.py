@@ -221,3 +221,67 @@ def test_readout_matches_the_ball():
     assert ns._ball_shift == -1
     ns._ball.update(1700.0, 0.0, False)                     # silence long enough: at rest
     assert PianoRoll.readout(ns)[0] is None
+
+
+def _line_geo():
+    """A line around the video's F4: F4 G#4 D4 G#4 F4 — a held B is nearer
+    to B4 on G#4 and to B3 on D4, so a note-by-note fold flips octaves."""
+    notes = [_note(m, i * 500.0, i * 500.0 + 500.0) for i, m in enumerate((65, 68, 62, 68, 65))]
+    chart = Chart(title="V", artist="T", bpm=120.0, gap_ms=0.0, audio_file="v.wav",
+                  phrases=[Phrase(notes=notes, start_ms=0.0, end_ms=2500.0)])
+    return PianoRollGeometry(chart)
+
+
+def _hold_b2(ns, geo):
+    """A steady B2 (+10 c, light vibrato) over the whole line; the ball is
+    painted every 3 frames like the 60 Hz timer does."""
+    shown = []
+    for i in range(240):
+        t = 10.0 * i + 5.0
+        ns._ball.update(t, _hz(47.1 + 0.15 * math.sin(2 * math.pi * 5.5 * t / 1000.0)), True)
+        if i % 3 == 0:
+            midi, _err = PianoRoll._ball_display(ns, geo)
+            shown.append(midi)
+    return shown
+
+
+def test_a_held_note_keeps_one_octave_while_the_melody_moves():
+    """The ball jumped between B4 and B3 because the fold followed each new
+    reference note (B is a tritone from F): a continuous voice keeps its octave."""
+    ns = _roll(fold=True)
+    ns._fold_hyst = 2.5
+    geo = _line_geo()
+    shown = _hold_b2(ns, geo)
+    assert max(shown) - min(shown) < 1.0, (min(shown), max(shown))
+    trail = PianoRoll._tail_display(ns, geo)
+    assert max(m for _t, m in trail) - min(m for _t, m in trail) < 1.0
+    assert trail[-1][1] == pytest.approx(shown[-1], abs=0.5)     # trail ends at the ball
+
+
+def test_a_note_held_across_two_lines_keeps_its_octave():
+    """The video's jump: the same B2 held from one line into the next —
+    between the phrases there is no reference, the old path took k_phrase
+    and the next phrase decided afresh."""
+    ns = _roll(fold=True, k_phrase=-24)
+    ns._fold_hyst = 2.5
+    p1 = Phrase(notes=[_note(65, 0.0, 500.0), _note(62, 500.0, 1000.0)], start_ms=0.0, end_ms=1000.0)
+    p2 = Phrase(notes=[_note(65, 1300.0, 1800.0)], start_ms=1300.0, end_ms=1800.0)
+    geo = PianoRollGeometry(Chart(title="V", artist="T", bpm=120.0, gap_ms=0.0,
+                                  audio_file="v.wav", phrases=[p1, p2]))
+    shown = []
+    for i in range(180):
+        ns._ball.update(10.0 * i + 5.0, _hz(47.1), True)
+        if i % 3 == 0:
+            shown.append(PianoRoll._ball_display(ns, geo)[0])
+    assert max(shown) - min(shown) < 1.0, sorted(set(round(m) for m in shown))
+
+
+def test_a_tracker_octave_slip_inside_a_held_note_is_still_folded_back():
+    ns = _roll(fold=True)
+    geo = _line_geo()
+    for i in range(30):
+        ns._ball.update(10.0 * i, _hz(59.0), True)
+        before, _ = PianoRoll._ball_display(ns, geo)
+    ns._ball.update(310.0, _hz(71.0), True)      # the tracker jumps an octave up
+    after, _ = PianoRoll._ball_display(ns, geo)
+    assert after == pytest.approx(before)
