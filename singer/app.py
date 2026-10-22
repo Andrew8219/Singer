@@ -24,14 +24,26 @@ logger = logging.getLogger("singer.app")
 def _ensure_std_streams() -> None:
     """A windowed Singer.exe starts with sys.stdout/stderr = None; when a
     parent process handed it pipes (song import reading a tool's output),
-    use them, else a sink, so print() never crashes."""
+    use them, else a sink, so print() never crashes.
+
+    Streams that do exist are switched to UTF-8 (2026-10-23): a frozen
+    Python ignores PYTHONIOENCODING, so with output redirected to a pipe or
+    a file Windows gave it cp1252 and the first Russian line raised
+    UnicodeEncodeError (the CI smoke test, and song import reading the
+    tools' output, which the importer decodes as UTF-8)."""
     for fd, name in ((1, "stdout"), (2, "stderr")):
-        if getattr(sys, name) is None:
+        stream = getattr(sys, name)
+        if stream is None:
             try:
                 stream = open(fd, "w", encoding="utf-8", errors="replace", closefd=False)
             except OSError:
                 stream = open(os.devnull, "w", encoding="utf-8")
             setattr(sys, name, stream)
+        else:
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
 
 
 def run_tool(argv: list[str]) -> int:

@@ -88,6 +88,26 @@ def test_windowed_exe_without_std_streams_does_not_crash(monkeypatch):
     print("still fine")
 
 
+def test_redirected_cp1252_output_prints_russian_as_utf8(tmp_path, monkeypatch):
+    """Singer.exe --run-tool with output in a pipe/file (song import, CI).
+
+    A frozen Python ignores PYTHONIOENCODING, so Windows handed it cp1252
+    and Russian --help text raised UnicodeEncodeError.  Mutation guard:
+    without the reconfigure in _ensure_std_streams this test fails.
+    """
+    import io
+
+    raw = io.BytesIO()
+    cp1252 = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", cp1252)
+    monkeypatch.setattr(sys, "stderr", cp1252)
+    script = tmp_path / "ru_tool.py"
+    script.write_text("print('Пересобрать чарт по тексту песни')\n", encoding="utf-8")
+    assert app.run_tool([str(script)]) == 0
+    sys.stdout.flush()
+    assert "Пересобрать чарт" in raw.getvalue().decode("utf-8")
+
+
 def test_log_goes_to_a_file_and_the_error_text_points_to_it(tmp_path):
     root = logging.getLogger()
     before = list(root.handlers)
