@@ -26,6 +26,17 @@ def as_exe(monkeypatch, tmp_path):
     return exe, home
 
 
+def test_portable_copy_uses_the_songs_folder_next_to_the_program(as_exe, tmp_path):
+    """tools/make_portable.py puts Songs/ next to Singer.exe: that wins over
+    the settings, so the copied folder works on any computer as is."""
+    exe, home = as_exe
+    assert paths.portable_songs_dir() is None                  # plain install
+    (exe.parent / "Songs").mkdir()
+    assert paths.portable_songs_dir() == exe.parent / "Songs"
+    assert paths.songs_dir() == exe.parent / "Songs"
+    assert paths.songs_dir({"songs_dir": str(tmp_path / "elsewhere")}) == exe.parent / "Songs"
+
+
 def test_from_source_everything_stays_in_the_repository():
     assert not paths.frozen()
     assert paths.app_root() == REPO
