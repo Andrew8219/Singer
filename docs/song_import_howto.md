@@ -67,7 +67,7 @@ mkdir incoming
 venv UltraSinger. Сам скрипт внутри вызывает venv UltraSinger отдельно
 через `--ultrasinger-venv`.
 
-Из корня репозитория (`C:\Users\Lord\Projects\Singer`):
+Из корня репозитория (папка `Singer`):
 
 ```
 .venv\Scripts\python.exe tools\make_chart.py ^

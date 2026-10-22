@@ -24,3 +24,14 @@ ffmpeg-*/
 
 # Separate UltraSinger checkout (own git repo + .venv) used by the song importer
 tools/UltraSinger/
+
+# IDE settings (personal)
+.idea/
+.vscode/
+
+# Community UltraStar charts for the parser corpus test (tests/test_corpus.py):
+# third-party song lyrics, kept locally only — the test skips without them.
+tests/fixtures/charts/
+
+# Screenshot library made by tools/make_demo_songs.py --gallery
+.demo_gallery/

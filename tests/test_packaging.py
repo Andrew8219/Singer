@@ -26,6 +26,17 @@ def as_exe(monkeypatch, tmp_path):
     return exe, home
 
 
+def test_portable_copy_uses_the_songs_folder_next_to_the_program(as_exe, tmp_path):
+    """tools/make_portable.py puts Songs/ next to Singer.exe: that wins over
+    the settings, so the copied folder works on any computer as is."""
+    exe, home = as_exe
+    assert paths.portable_songs_dir() is None                  # plain install
+    (exe.parent / "Songs").mkdir()
+    assert paths.portable_songs_dir() == exe.parent / "Songs"
+    assert paths.songs_dir() == exe.parent / "Songs"
+    assert paths.songs_dir({"songs_dir": str(tmp_path / "elsewhere")}) == exe.parent / "Songs"
+
+
 def test_from_source_everything_stays_in_the_repository():
     assert not paths.frozen()
     assert paths.app_root() == REPO
@@ -86,6 +97,26 @@ def test_windowed_exe_without_std_streams_does_not_crash(monkeypatch):
     app._ensure_std_streams()
     assert sys.stdout is not None and sys.stderr is not None
     print("still fine")
+
+
+def test_redirected_cp1252_output_prints_russian_as_utf8(tmp_path, monkeypatch):
+    """Singer.exe --run-tool with output in a pipe/file (song import, CI).
+
+    A frozen Python ignores PYTHONIOENCODING, so Windows handed it cp1252
+    and Russian --help text raised UnicodeEncodeError.  Mutation guard:
+    without the reconfigure in _ensure_std_streams this test fails.
+    """
+    import io
+
+    raw = io.BytesIO()
+    cp1252 = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", cp1252)
+    monkeypatch.setattr(sys, "stderr", cp1252)
+    script = tmp_path / "ru_tool.py"
+    script.write_text("print('Пересобрать чарт по тексту песни')\n", encoding="utf-8")
+    assert app.run_tool([str(script)]) == 0
+    sys.stdout.flush()
+    assert "Пересобрать чарт" in raw.getvalue().decode("utf-8")
 
 
 def test_log_goes_to_a_file_and_the_error_text_points_to_it(tmp_path):

@@ -270,6 +270,7 @@ class HomeScreen(QWidget):
     devices_requested = Signal()               # combo about to open: refresh list
     theme_changed = Signal(bool)               # True = dark
     first_run_requested = Signal()
+    demo_requested = Signal()                  # empty library: add the bundled demo song
     calibration_requested = Signal()
     songs_dir_requested = Signal()             # settings: choose the library folder
     ultrasinger_dir_requested = Signal()       # settings: where UltraSinger is installed
@@ -948,9 +949,13 @@ class HomeScreen(QWidget):
         d.setWordWrap(True)
         b = _button("＋  Импортировать первую песню", "primary")
         b.clicked.connect(self.import_requested.emit)
+        demo = _button("♪  Добавить демо-песню")
+        demo.setToolTip("Короткая песня, написанная для Singer, — чтобы попробовать сразу")
+        demo.clicked.connect(self.demo_requested.emit)
         lay.addWidget(t)
         lay.addWidget(d)
         lay.addWidget(b, 0, Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(demo, 0, Qt.AlignmentFlag.AlignCenter)
         return box
 
     # ---- song lengths (background) ---------------------------------------------------

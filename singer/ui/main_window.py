@@ -64,6 +64,8 @@ from singer.ui.window.live_take import LiveTakeMixin
 from singer.ui.window.results_flow import ResultsMixin
 from singer.ui.window.practice import PracticeMixin
 
+PROJECT_URL = "https://github.com/Andrew8219/Singer"
+
 logger = logging.getLogger(__name__)
 
 
@@ -254,6 +256,7 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         self.home.level_changed.connect(self._set_level)
         self.home.theme_changed.connect(self._set_dark_theme)
         self.home.first_run_requested.connect(self._open_first_run)
+        self.home.demo_requested.connect(self._add_demo_song)
         self.home.calibration_requested.connect(self._open_calibration_wizard)
         self.home.set_theme_switch(self._settings.get("theme", "dark") != "light")
         self._pages = QStackedWidget()
@@ -339,6 +342,42 @@ class MainWindow(SongScreenMixin, DevicesMixin, LibraryMixin, TransportMixin, Li
         warm_action = QAction("Разминка: держи ноту…", self)
         warm_action.triggered.connect(self._open_warmup)
         tools_menu.addAction(warm_action)
+
+        help_menu = self.menuBar().addMenu("Справка")
+        demo_action = QAction("Добавить демо-песню", self)
+        demo_action.triggered.connect(self._add_demo_song)
+        help_menu.addAction(demo_action)
+        data_action = QAction("Открыть папку с данными", self)
+        data_action.triggered.connect(self._open_data_folder)
+        help_menu.addAction(data_action)
+        help_menu.addSeparator()
+        about_action = QAction("О программе Singer", self)
+        about_action.triggered.connect(self._show_about)
+        help_menu.addAction(about_action)
+
+    def _open_data_folder(self) -> None:
+        """~/.singer: settings, takes, calibration, singer.log."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from singer.paths import user_dir
+
+        folder = user_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _show_about(self) -> None:
+        from singer import __version__
+        from singer.paths import log_path
+
+        QMessageBox.about(
+            self, "О программе Singer",
+            f"<h3>Singer {__version__}</h3>"
+            "<p>Караоке, которое оценивает каждую ноту: высоту, ритм, длительность "
+            "и стабильность — и объясняет, где именно ошибка.</p>"
+            "<p>Всё работает на этом компьютере: без сети, аккаунта и подписки.</p>"
+            f"<p><a href='{PROJECT_URL}'>{PROJECT_URL}</a></p>"
+            f"<p style='color:gray'>Журнал: {log_path()}</p>")
 
     def _set_dark_theme(self, dark: bool) -> None:
         """Home screen switch «Тёмная тема»."""

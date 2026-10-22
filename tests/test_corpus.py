@@ -12,6 +12,10 @@ from singer.chart.ultrastar import UltraStarParser, RelativeModeUnsupported, Enc
 def test_corpus_validation():
     """
     Validate parser against real UltraStar charts corpus (Req 1.22).
+
+    The corpus (tests/fixtures/charts/, 440+ community charts) holds
+    third-party song lyrics, so it is not in the repository; put the charts
+    there locally to run this test — without them it is skipped.
     
     Requirements:
     - Parse ≥50 real community charts without unhandled exceptions

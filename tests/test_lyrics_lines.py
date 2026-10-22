@@ -42,11 +42,10 @@ def test_phrase_text_has_no_double_spaces_on_real_chart():
 
     Mutation guard: rebuilding Phrase.text with " ".join must fail here.
     """
-    path = (
-        Path(__file__).parent / "fixtures" / "charts"
-        / "Alessia Cara - How Far Ill Go_Alessia Cara - How Far I'll Go.txt"
-    )
-    chart = UltraStarParser.parse(path)
+    from singer.library.demo import demo_folders
+
+    folder = demo_folders()[0]                  # bundled demo: always in the repo
+    chart = UltraStarParser.parse(folder / f"{folder.name}.txt")
     multi = [p for p in chart.phrases if len(p.notes) > 3]
     assert multi, "fixture has no multi-note phrases"
     assert any(" " in p.text for p in multi), "no spaced line in fixture"

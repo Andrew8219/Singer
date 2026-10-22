@@ -52,8 +52,27 @@ def devices_path() -> Path:
     return config_path("devices.yaml")
 
 
+def portable_songs_dir() -> Path | None:
+    """``Songs`` next to Singer.exe: a portable copy (tools/make_portable.py).
+
+    The folder with the program and its songs is copied as a whole to a
+    flash drive or another computer and just works — no setup, no install.
+    """
+    if not frozen():
+        return None
+    exe_dir = Path(sys.executable).resolve().parent
+    if sys.platform == "darwin" and exe_dir.name == "MacOS":
+        exe_dir = exe_dir.parent.parent.parent          # the folder holding Singer.app
+    candidate = exe_dir / "Songs"
+    return candidate if candidate.is_dir() else None
+
+
 def songs_dir(settings: dict | None = None) -> Path:
-    """The song library: the settings' choice, else the default place."""
+    """The song library: a portable Songs/ next to the program, else the
+    settings' choice, else the default place."""
+    portable = portable_songs_dir()
+    if portable is not None:
+        return portable
     custom = (settings or {}).get("songs_dir")
     if custom:
         return Path(str(custom)).expanduser()
