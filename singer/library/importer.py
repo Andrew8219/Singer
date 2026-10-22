@@ -141,6 +141,14 @@ class ImportPaths:
             ffmpeg_bin=repo / "ffmpeg-7.1-shared" / "ffmpeg-7.1-full_build-shared" / "bin",
         )
 
+    def ensure(self) -> None:
+        """The library's own folders exist before any step: a cancel that
+        lands before the first stem is written must still find .staging/
+        (and leave it empty), not a missing folder."""
+        for folder in (self.songs_dir, self.lyrics_dir, self.cache_root,
+                       self.staging_root, self.trash_root):
+            folder.mkdir(parents=True, exist_ok=True)
+
 
 def _has_ffmpeg(folder: Path | None) -> bool:
     exe = ".exe" if os.name == "nt" else ""
@@ -706,6 +714,7 @@ class ImportJob(_JobBase):
 
     def run(self) -> ImportResult:
         p = self.paths
+        p.ensure()
         work = p.staging_root / f"job-{uuid.uuid4().hex[:8]}"
         warnings: list[str] = []
         step = "check"
