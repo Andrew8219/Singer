@@ -92,6 +92,19 @@ def is_natural(midi: int) -> bool:
     return int(midi) % 12 in (0, 2, 4, 5, 7, 9, 11)
 
 
+GUTTER_PAD_PX = 6     # label's right edge sits this far inside the gutter
+
+
+def gutter_text_x(text_width: float) -> float:
+    """Left x of a right-aligned gutter label (Qt-free, tested).
+
+    Before 2026-10-22 the label was drawn starting AT ``GUTTER_W_PX - 4``,
+    so every name spilled out of the gutter onto the roll; never wider than
+    the gutter, never left of 0.
+    """
+    return max(0.0, GUTTER_W_PX - GUTTER_PAD_PX - float(text_width))
+
+
 def gutter_style(
     midi: int, used: frozenset[int], active_midi: int | None
 ) -> str:
@@ -859,7 +872,6 @@ class PianoRoll(QWidget):
         if row < 6:  # too small to read
             return
 
-        gutter_x = GUTTER_W_PX - 4  # right-aligned text, 4px from right edge
         font = self._line_font(GUTTER_FONT_PT)
         fm = QFontMetrics(font)
         painter.setFont(font)
@@ -874,15 +886,17 @@ class PianoRoll(QWidget):
             name = midi_name(midi)
 
             if style == "active":
-                painter.setPen(QPen(TEXT_ACTIVE, 1))
+                painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(GUTTER_ACTIVE_BAND)
-                painter.drawRect(0, int(y - fm.ascent()), GUTTER_W_PX, fm.height())
+                painter.drawRoundedRect(QRectF(2, y - fm.ascent() - 1, GUTTER_W_PX - 4,
+                                               fm.height() + 2), 4, 4)
+                painter.setPen(QPen(TEXT_ACTIVE, 1))
             elif style == "used":
                 painter.setPen(QPen(TEXT, 1))
             else:
                 painter.setPen(QPen(TEXT_DIM, 1))
 
-            painter.drawText(gutter_x, int(y), name)
+            painter.drawText(int(gutter_text_x(fm.horizontalAdvance(name))), int(y), name)
 
     def _draw_notes(self, painter, geo, width, height, *,
                     now_ms: float | None = None, opacity: float = 1.0) -> None:
