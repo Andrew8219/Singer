@@ -18,7 +18,10 @@
 AppId={{6C0F3B7E-5A3D-4E8B-9C21-5E4B1F7A2D90}
 AppName=Singer
 AppVersion={#AppVersion}
-AppPublisher=Singer
+AppPublisher=Andrew8219
+AppPublisherURL=https://github.com/Andrew8219/Singer
+AppSupportURL=https://github.com/Andrew8219/Singer/issues
+LicenseFile=..\LICENSE
 DefaultDirName={autopf}\Singer
 DefaultGroupName=Singer
 DisableProgramGroupPage=yes

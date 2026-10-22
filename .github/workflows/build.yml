@@ -106,4 +106,5 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" out/* \
             --repo "${GITHUB_REPOSITORY}" --title "Singer ${GITHUB_REF_NAME}" \
-            --notes "Windows: Singer-*-setup.exe (установщик) или zip. macOS: zip с Singer.app — при первом запуске правый клик → «Открыть» (приложение не подписано Apple)."
+            --generate-notes \
+            --notes "**Windows:** Singer-…-setup.exe (установщик, без прав администратора) или zip без установки. **macOS:** zip с Singer.app — при первом запуске правый клик → «Открыть» (приложение не подписано Apple). В библиотеке сразу есть демо-песня; импорт своих mp3 — см. docs/song_import_howto.md. Изменения — в CHANGELOG.md."

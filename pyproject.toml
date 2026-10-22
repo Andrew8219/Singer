@@ -1,34 +1,73 @@
 [build-system]
-requires = ["setuptools>=65.0", "wheel"]
+requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "singer-mvp"
-version = "0.1.0"
-description = "Real-time vocal performance evaluation engine"
+name = "singer"
+version = "1.0.0"
+description = "Desktop karaoke that scores every note in real time: pitch, rhythm, duration and stability"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Andrew8219" }]
 requires-python = ">=3.11,<3.14"
+keywords = ["karaoke", "singing", "pitch-detection", "yin", "audio", "pyside6", "ultrastar"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Natural Language :: Russian",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+    "Topic :: Games/Entertainment",
+]
 dependencies = [
     "PySide6>=6.5.0",
     "sounddevice>=0.4.6",
     "soundfile>=0.12.1",
     "numpy>=1.24.0",
-    "scipy>=1.10.0",
-    "librosa>=0.10.0",
-    "onnxruntime>=1.15.0",
     "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
+# Extra pitch backends (SwiftF0 / RMVPE via ONNX, pYIN via librosa) and the
+# benchmark that compares them; the app itself runs on its own YIN.
+pitch = [
+    "scipy>=1.10.0",
+    "librosa>=0.10.0",
+    "onnxruntime>=1.15.0",
+]
+benchmark = [
+    "scipy>=1.10.0",
+    "librosa>=0.10.0",
+    "onnxruntime>=1.15.0",
+    "aubio>=0.4.9",
+]
 dev = [
     "pytest>=7.4.0",
     "hypothesis>=6.82.0",
-]
-benchmark = [
-    "aubio>=0.4.9",
+    "scipy>=1.10.0",
+    "librosa>=0.10.0",
+    "onnxruntime>=1.15.0",
 ]
 
-[tool.setuptools]
-packages = ["singer"]
+[project.gui-scripts]
+singer = "singer.app:main"
+
+[project.urls]
+Homepage = "https://github.com/Andrew8219/Singer"
+Releases = "https://github.com/Andrew8219/Singer/releases"
+Issues = "https://github.com/Andrew8219/Singer/issues"
+
+[tool.setuptools.packages.find]
+include = ["singer*"]
+
+[tool.setuptools.package-data]
+singer = ["assets/*.png", "assets/*.ico", "assets/*.icns", "assets/demo/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
