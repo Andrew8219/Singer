@@ -37,6 +37,16 @@ class LibraryMixin:
             self._import_paths.songs_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             logger.warning("library folder cannot be created: %s", self._import_paths.songs_dir)
+        if paths.frozen():
+            # Packaged app, first start with an empty library: the bundled
+            # demo song (singer/library/demo.py) so there is something to sing.
+            from singer.library import demo
+
+            before = dict(self._settings)
+            demo.install_on_first_start(self._settings, self._import_paths.songs_dir,
+                                        self._import_paths.lyrics_dir)
+            if self._settings != before:
+                self._save_settings()
         home = getattr(self, "home", None)
         if home is not None:
             home.songs_dir = self._import_paths.songs_dir
@@ -94,6 +104,19 @@ class LibraryMixin:
         dlg.song_ready.connect(self._on_song_imported)
         dlg.exec()
         self.home.refresh()
+
+    def _add_demo_song(self) -> None:
+        """Справка → «Добавить демо-песню» / the empty library's button."""
+        from singer.library import demo
+
+        try:
+            added = demo.install_demo(self._import_paths.songs_dir, self._import_paths.lyrics_dir)
+        except OSError as exc:
+            QMessageBox.warning(self, "Демо-песня", f"Не получилось скопировать демо-песню: {exc}")
+            return
+        self.home.refresh()
+        if not added:
+            QMessageBox.information(self, "Демо-песня", "Демо-песня уже есть в библиотеке.")
 
     def _open_lyrics(self, entry) -> None:
         dlg = ImportDialog(self._import_paths, self._settings, self._save_settings,
