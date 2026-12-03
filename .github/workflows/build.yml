@@ -16,6 +16,7 @@ env:
 
 jobs:
   windows:
+    if: github.ref_type != 'tag'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -45,7 +46,6 @@ jobs:
           $p = Start-Process $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$inno`"") -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Inno Setup installer exited $($p.ExitCode)" }
           $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") { throw 'Tag and project version differ' }
           & (Join-Path $inno 'ISCC.exe') "/DAppVersion=$v" tools\singer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $staging = (Resolve-Path build/ultrasinger-site).Path
@@ -131,20 +131,24 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
     concurrency: release-${{ github.ref }}
     permissions:
+      actions: read
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: singer-windows
-          path: out
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
+            --branch "release/$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "No successful Windows build for this commit on release/$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name singer-windows --dir out
           version="${GITHUB_REF_NAME#v}"
           setup="out/Singer-${version}-windows-x64-setup.exe"
           portable="out/Singer-${version}-windows-x64-portable.zip"
