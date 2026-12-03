@@ -84,7 +84,7 @@ jobs:
           $env:TORCH_HOME = Join-Path $smoke 'torch'
           python tools/smoke_windows_import.py "$portable/Singer/Singer.exe" $audio "$smoke/portable-import" --lyrics $lyrics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Get-ChildItem $env:HF_HOME/hub -Filter 'models--Systran--*') -or !(Get-ChildItem $env:TORCH_HOME/hub/checkpoints -Filter '*.th')) { throw 'First import did not download models' }
+          if (!(Test-Path "$env:HF_HOME/hub/models--Systran--faster-whisper-small") -or !(Test-Path "$env:HF_HOME/hub/models--adefossez--HTDemucs")) { throw 'First import did not download models' }
           if ((Resolve-Path $portable).Path -ne $portable) { throw 'Unexpected Portable test path' }
           Remove-Item -LiteralPath $portable -Recurse -Force
           $p = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installed`"") -PassThru -Wait
