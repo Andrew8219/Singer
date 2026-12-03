@@ -18,9 +18,8 @@ def _repo_root() -> Path:
 class ConfigStore:
     """Central configuration store with provenance tracking.
 
-    Both paths default to the repository's ``config/`` directory, so
-    ``ConfigStore()`` works from tests and scripts without every caller
-    having to recompute the repo root.
+    Default settings travel with the app. A new user profile starts with
+    no device calibration until the calibration wizard saves it.
     """
 
     def __init__(
@@ -41,8 +40,11 @@ class ConfigStore:
         with self.default_path.open("r", encoding="utf-8") as f:
             self.default = yaml.safe_load(f) or {}
 
-        with self.devices_path.open("r", encoding="utf-8") as f:
-            self.devices = yaml.safe_load(f) or {}
+        try:
+            with self.devices_path.open("r", encoding="utf-8") as f:
+                self.devices = yaml.safe_load(f) or {}
+        except FileNotFoundError:
+            self.devices = {}
 
         self.hash = self._compute_hash()
 

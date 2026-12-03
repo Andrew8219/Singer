@@ -13,6 +13,17 @@ def default_config():
         return yaml.safe_load(f)
 
 
+def test_loads_default_config_before_device_calibration(tmp_path, default_config):
+    from singer.config.store import ConfigStore
+
+    calibration = tmp_path / "new-profile" / "devices.yaml"
+    store = ConfigStore(devices_path=calibration)
+
+    assert store.default == default_config
+    assert store.devices == {}
+    assert not calibration.exists()
+
+
 def test_config_has_required_top_level_sections(default_config):
     """Verify all required top-level sections exist."""
     required_sections = [
