@@ -35,7 +35,7 @@ def import_song(audio: Path, work: Path, language: str, lyrics: str | None) -> N
         chart = UltraStarParser.parse(chart_path)
         assert any(phrase.notes for phrase in chart.phrases), chart_path
         headers = read_headers(chart_path)
-        assert headers["ARTIST"] == artist and headers["TITLE"] == title, headers
+        assert headers["ARTIST"] == artist and headers["TITLE"] == title + suffix, headers
         assert (chart_path.parent / headers["MP3"]).stat().st_size > 10_000
     assert not list(paths.staging_root.iterdir())
     (work / "import.ok").write_text(str(result.folder), encoding="utf-8")
@@ -57,6 +57,7 @@ def main() -> None:
         import_song(args.audio, args.work, args.language, lyrics)
         return
 
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args.work.mkdir(parents=True, exist_ok=True)
     assert not (args.work / "import.ok").exists()
     flags = ["--language", args.language]

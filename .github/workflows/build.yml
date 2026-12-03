@@ -82,7 +82,7 @@ jobs:
           $setup = (Get-Item dist/Singer-*-windows-x64-setup.exe).FullName
           $env:HF_HOME = Join-Path $smoke 'huggingface'
           $env:TORCH_HOME = Join-Path $smoke 'torch'
-          python tools/smoke_windows_import.py "$portable/Singer/Singer.exe" $audio "$smoke/portable-import" --lyrics $lyrics
+          python tools/smoke_windows_import.py "$portable/Singer/Singer.exe" $audio "$smoke/portable-import" --device auto --lyrics $lyrics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:HF_HOME/hub/models--Systran--faster-whisper-small") -or !(Test-Path "$env:HF_HOME/hub/models--adefossez--HTDemucs")) { throw 'First import did not download models' }
           if ((Resolve-Path $portable).Path -ne $portable) { throw 'Unexpected Portable test path' }
@@ -90,7 +90,7 @@ jobs:
           $p = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installed`"") -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Singer Setup exited $($p.ExitCode)" }
           $env:HF_HUB_OFFLINE = '1'
-          python tools/smoke_windows_import.py "$installed/Singer.exe" $audio "$smoke/setup-import" --lyrics $lyrics
+          python tools/smoke_windows_import.py "$installed/Singer.exe" $audio "$smoke/setup-import" --device auto --lyrics $lyrics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
@@ -132,6 +132,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: windows
+    concurrency: release-${{ github.ref }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -147,9 +148,14 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           setup="out/Singer-${version}-windows-x64-setup.exe"
           portable="out/Singer-${version}-windows-x64-portable.zip"
-          test -s "$setup" && test -s "$portable"
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --repo "$GITHUB_REPOSITORY" --title "Singer ${GITHUB_REF_NAME}" \
-            --notes "Windows x64. Setup — установщик, Portable — ZIP с Singer.exe. В обоих пакетах есть Python 3.12, shared FFmpeg и UltraSinger. При первом импорте Singer автоматически скачивает модели и выбирает CPU или NVIDIA."
-          gh release upload "$GITHUB_REF_NAME" "$setup" "$portable" --repo "$GITHUB_REPOSITORY"
+          test -s "$setup"
+          test -s "$portable"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            test "$draft" = true
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --repo "$GITHUB_REPOSITORY" --title "Singer ${GITHUB_REF_NAME}" \
+              --notes "Windows x64. Setup — установщик, Portable — ZIP с Singer.exe. В обоих пакетах есть Python 3.12, shared FFmpeg и UltraSinger. При первом импорте Singer автоматически скачивает модели и выбирает CPU или NVIDIA."
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$setup" "$portable" --clobber --repo "$GITHUB_REPOSITORY"
           gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
