@@ -62,21 +62,22 @@ python -m singer
 
 Двойной клик: `Singer.bat` (Windows), `Singer.command` (Mac, см. `docs/mac_setup.md`).
 
-## Готовое приложение (Windows / Mac)
+## Готовое приложение для Windows x64
 
-- **Сборка у себя:** `pip install pyinstaller`, затем `python tools/build_exe.py` →
-  `dist/Singer/Singer.exe` (на Mac — `dist/Singer.app`) и zip. Собирается на
-  той системе, для которой нужно.
-- **Сборка на GitHub:** Actions → «Build Singer» → Run workflow: Windows-установщик
-  (`Singer-…-setup.exe`, без прав администратора), zip для Windows и zip с
-  `Singer.app`. Тег `v…` (`git tag v0.1.0 && git push origin v0.1.0`) ещё и
-  публикует релиз.
+[GitHub Releases](https://github.com/Andrew8219/Singer/releases) содержит Setup
+и Portable. Установи Setup или распакуй Portable целиком и открой `Singer.exe`.
+Python 3.12, UltraSinger и FFmpeg уже в обоих пакетах. При импорте Singer
+выбирает CPU или NVIDIA и сам скачивает нужные модели.
+
+- **Сборка у себя:** установи PyInstaller в Python 3.12 x64 и запусти
+  `python tools/build_exe.py`. Для Setup используй `tools/singer.iss`.
+- **Сборка на GitHub:** Actions → «Build Singer» → Run workflow. Windows x64
+  Setup и Portable появляются в артефактах после теста импорта. Сборка
+  `Singer.app` для macOS тоже доступна в артефактах ручного запуска.
 - **Где данные у готового приложения:** песни — `Документы/Singer/Songs`
   (меняется в Настройках), настройки, исполнения, калибровка и журнал
   (`singer.log`) — `~/.singer`. Удаление или обновление программы их не трогает.
-- **Импорт песен** в готовом приложении работает, если установлен UltraSinger
-  (`docs/song_import_howto.md`) и его папка указана в Настройки → «Импорт песен»;
-  без него поются песни, которые уже есть в библиотеке.
+- **Импорт песен:** [инструкция и требования к первому импорту](docs/song_import_howto.md).
 - **Иконка:** `tools/make_icon.py картинка` пересобирает `singer/assets/`
   (png, ico, icns).
 

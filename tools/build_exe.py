@@ -10,7 +10,7 @@ Result (Windows):
     dist/Singer/config/         default settings (read only; no calibration of
                                 this computer — it lives in ~/.singer)
     dist/Singer/tools/          the scripts song import runs (--run-tool)
-    dist/Singer-<version>-windows.zip
+    dist/Singer-<version>-windows-x64-portable.zip
 Result (macOS):
     dist/Singer.app             with the microphone permission text
                                 (config/, tools/ in Contents/Resources)
@@ -20,11 +20,8 @@ What the app writes goes to the user's folders, never next to the program
 (singer/paths.py): the library to Documents/Singer/Songs (changeable in
 Настройки), settings / takes / calibration / log to ~/.singer.
 
-Song IMPORT needs UltraSinger (Demucs + WhisperX, several GB, its own
-Python): install it once (docs/song_import_howto.md) and point Singer to
-it in Настройки → «Импорт песен»; without it the app sings songs that are
-already in the library.  tools/singer.iss makes a Windows installer from
-dist/Singer (Inno Setup).
+The Windows build includes the separate UltraSinger Python 3.12 runtime
+and FFmpeg shared libraries. tools/singer.iss packages the same directory.
 """
 
 from __future__ import annotations
@@ -71,7 +68,7 @@ def version() -> str:
 
 
 def platform_tag() -> str:
-    return "macos" if sys.platform == "darwin" else "windows" if os.name == "nt" else "linux"
+    return "macos" if sys.platform == "darwin" else "windows-x64-portable" if os.name == "nt" else "linux"
 
 
 def pyinstaller_args(launcher: Path, dist: Path, work: Path) -> list[str]:
@@ -160,6 +157,10 @@ def main(argv: list[str] | None = None) -> int:
     pyi.run(pyinstaller_args(launcher, dist, build / "pyinstaller"))
     folder = app_folder(dist)
     add_files(folder)
+    if sys.platform == "win32":
+        from build_windows_import import add_windows_import
+
+        add_windows_import(folder, build)
     if sys.platform == "darwin":
         mac_microphone_permission(dist / "Singer.app")
         base = "Singer.app"

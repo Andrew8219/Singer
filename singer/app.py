@@ -26,12 +26,15 @@ def _ensure_std_streams() -> None:
     parent process handed it pipes (song import reading a tool's output),
     use them, else a sink, so print() never crashes."""
     for fd, name in ((1, "stdout"), (2, "stderr")):
-        if getattr(sys, name) is None:
+        stream = getattr(sys, name)
+        if stream is None:
             try:
                 stream = open(fd, "w", encoding="utf-8", errors="replace", closefd=False)
             except OSError:
                 stream = open(os.devnull, "w", encoding="utf-8")
             setattr(sys, name, stream)
+        else:
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def run_tool(argv: list[str]) -> int:
@@ -52,6 +55,11 @@ def run_tool(argv: list[str]) -> int:
         if code is None:
             return 0
         return code if isinstance(code, int) else 1
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        return 1
     return 0
 
 

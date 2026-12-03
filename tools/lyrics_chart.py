@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -871,12 +872,14 @@ def headers_of(chart_path: Path) -> dict[str, str]:
 
 
 def emissions(vocal_wav: Path, out: Path, lang: str) -> None:
-    py = REPO / "tools" / "UltraSinger" / ".venv" / "Scripts" / "python.exe"
-    if not py.exists():
-        py = REPO / "tools" / "UltraSinger" / ".venv" / "bin" / "python"
-    script = REPO / "tools" / "UltraSinger" / "ctc_emissions.py"
-    r = subprocess.run([str(py), str(script), "--audio", str(vocal_wav), "--out", str(out),
-                        "--lang", lang], capture_output=True, text=True)
+    from singer.library.importer import ImportPaths
+    from singer.paths import app_root
+
+    paths = ImportPaths.for_repo(app_root(), ultrasinger_root=os.environ.get("SINGER_ULTRASINGER_ROOT"))
+    cmd = paths.ultrasinger_command("ctc_emissions.py")
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    r = subprocess.run(cmd + ["--audio", str(vocal_wav), "--out", str(out), "--lang", lang],
+                       capture_output=True, encoding="utf-8", errors="replace", creationflags=flags)
     if r.returncode != 0:
         raise RuntimeError(f"ctc_emissions.py failed:\n{r.stdout}\n{r.stderr}")
     print("  " + r.stdout.strip().splitlines()[-1])

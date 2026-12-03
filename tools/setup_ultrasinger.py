@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import os
 import shutil
 import subprocess
 import sys
@@ -50,8 +51,10 @@ def patches(overlay: Path = OVERLAY) -> list[Path]:
 
 
 def _git_apply(checkout: Path, patch: Path, *flags: str) -> bool:
+    # A release stages a source archive inside Singer's own checkout.
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(checkout.parent.resolve())}
     r = subprocess.run(["git", "-C", str(checkout), "apply", *flags, str(patch)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     return r.returncode == 0
 
 

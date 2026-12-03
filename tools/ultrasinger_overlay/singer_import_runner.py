@@ -49,6 +49,12 @@ def main(argv):
     cache_dir, us_args = split_args(argv)
     os.makedirs(cache_dir, exist_ok=True)
     import UltraSinger  # noqa: E402  (after the DLL directories)
+    if os.environ.get("SINGER_FFMPEG_BIN"):
+        # Singer already supplies the title and artist. A metadata server
+        # should never delay a local import or receive the user's filenames.
+        from modules.musicbrainz_client import SongInfo
+
+        UltraSinger.search_musicbrainz = lambda title, artist: SongInfo(title, artist or "Unknown Artist")
 
     UltraSinger.settings.cache_override_path = os.path.abspath(cache_dir)
     if "--keep_cache" not in us_args:  # never let UltraSinger delete it

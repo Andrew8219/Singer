@@ -122,24 +122,44 @@ class ImportPaths:
     ultrasinger_python: Path
     ultrasinger_root: Path
     singer_python: Path
-    ffmpeg_bin: Path | None = None   # project FFmpeg, used when none is on PATH
+    ffmpeg_bin: Path | None = None
+    bundled: bool = False
 
     @classmethod
     def for_repo(cls, repo: Path = REPO, songs_dir: Path | None = None,
                  ultrasinger_root: Path | None = None) -> "ImportPaths":
         songs = Path(songs_dir) if songs_dir else repo / "Songs"
-        us_root = Path(ultrasinger_root) if ultrasinger_root else repo / "tools" / "UltraSinger"
-        py = us_root / ".venv" / "Scripts" / "python.exe"
-        if not py.exists():
-            py = us_root / ".venv" / "bin" / "python"
+        default = repo / "tools" / "UltraSinger"
+        us_root = Path(ultrasinger_root) if ultrasinger_root else default
+        embedded = us_root / "python" / "python.exe"
+        windows_app = os.name == "nt" and getattr(sys, "frozen", False)
+        custom = us_root / ".venv" / "Scripts" / "python.exe"
+        if windows_app and not embedded.is_file() and not custom.is_file():
+            us_root = default
+            embedded = us_root / "python" / "python.exe"
+        bundled = os.name == "nt" and (embedded.is_file() or (windows_app and us_root == default))
+        if bundled:
+            py = embedded
+            ffmpeg = repo / "ffmpeg" / "bin"
+        else:
+            py = us_root / ".venv" / "Scripts" / "python.exe"
+            if not py.exists():
+                py = us_root / ".venv" / "bin" / "python"
+            ffmpeg = repo / "ffmpeg-7.1-shared" / "ffmpeg-7.1-full_build-shared" / "bin"
         return cls(
             songs_dir=songs, lyrics_dir=songs / "lyrics",
             cache_root=songs / ".import_cache", staging_root=songs / ".staging",
             trash_root=songs / ".trash", tools_dir=repo / "tools",
             ultrasinger_python=py, ultrasinger_root=us_root,
             singer_python=Path(sys.executable),
-            ffmpeg_bin=repo / "ffmpeg-7.1-shared" / "ffmpeg-7.1-full_build-shared" / "bin",
+            ffmpeg_bin=ffmpeg, bundled=bundled,
         )
+
+    def ultrasinger_command(self, name: str) -> list[str]:
+        if self.bundled:
+            return [str(self.ultrasinger_python), "-B", "-X", "utf8", "-u",
+                    str(self.ultrasinger_root / "runtime_windows.py"), name]
+        return [str(self.ultrasinger_python), str(self.ultrasinger_root / name)]
 
 
 def _has_ffmpeg(folder: Path | None) -> bool:
@@ -148,25 +168,25 @@ def _has_ffmpeg(folder: Path | None) -> bool:
 
 
 def ultrasinger_problem(paths: ImportPaths) -> str | None:
-    """What stops UltraSinger from running, in plain words; None = ready.
-
-    Checked before the long steps start, so a broken setup is reported in
-    the first second instead of after a failed child process.  UltraSinger
-    finds ffmpeg/ffprobe on PATH only; when they are not there but the
-    project has its own FFmpeg, that folder is put in front of PATH (the
-    child inherits it).
-    """
+    """Check the import executable and FFmpeg before starting the job."""
+    if paths.bundled:
+        if (not paths.ultrasinger_python.is_file()
+                or not (paths.ultrasinger_root / "runtime_windows.py").is_file()
+                or not (paths.ultrasinger_root / "singer_import_runner.py").is_file()
+                or not _has_ffmpeg(paths.ffmpeg_bin)
+                or not all((paths.ffmpeg_bin / dll).is_file() for dll in (
+                    "avcodec-61.dll", "avformat-61.dll", "avutil-59.dll", "swresample-5.dll"))):
+            return "Файлы импорта Singer повреждены. Переустанови Singer или распакуй архив целиком."
+        return None
     if not paths.ultrasinger_python.exists():
         return ("Не найден модуль импорта (tools/UltraSinger/.venv). "
                 "Установи UltraSinger по docs/song_import_howto.md.")
     if not (paths.ultrasinger_root / "singer_import_runner.py").is_file():
         return ("В папке tools/UltraSinger нет файлов Singer для импорта. "
                 "Запусти: .venv\\Scripts\\python.exe tools\\setup_ultrasinger.py --apply")
-    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
-        if not _has_ffmpeg(paths.ffmpeg_bin):
-            return ("Не найден FFmpeg — без него аудио не читается. Установи FFmpeg "
-                    "или распакуй его в папку ffmpeg-7.1-shared в проекте.")
-        os.environ["PATH"] = str(paths.ffmpeg_bin) + os.pathsep + os.environ.get("PATH", "")
+    if not _has_ffmpeg(paths.ffmpeg_bin) and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        return ("Не найден FFmpeg — без него аудио не читается. Установи FFmpeg "
+                "или распакуй его в папку ffmpeg-7.1-shared в проекте.")
     return None
 
 
@@ -313,13 +333,16 @@ def explain_failure(lines: list[str], returncode: int | None, step: str) -> str:
     if "out of memory" in text or "outofmemoryerror" in text:
         return ("Не хватило видеопамяти. Закрой другие программы (игры, браузер с видео) "
                 "и попробуй ещё раз или выбери качество «Быстро».")
+    if "failed to allocate memory" in text:
+        return "Не хватило оперативной памяти. Закрой другие программы или выбери качество «Быстро»."
     if "ffmpeg" in text and ("not available" in text or "not found" in text):
         return "Не найден FFmpeg — без него аудио не читается. Проверь папку ffmpeg-7.1-shared в проекте."
     if ("invalid data found" in text or "failed to load audio" in text
             or "could not open" in text or "error opening input" in text):
         return "Файл не читается как аудио. Проверь, что это целая песня в mp3/wav/flac."
     if ("urlopen error" in text or "connectionerror" in text or "name resolution" in text
-            or "max retries exceeded" in text or "http error" in text):
+            or "max retries exceeded" in text or "http error" in text or "timed out" in text
+            or "localentrynotfounderror" in text or "sslerror" in text):
         return ("Нужен интернет, чтобы один раз скачать модель для этого шага. "
                 "Подключись к сети и повтори — потом модель будет работать без сети.")
     m = re.search(r"no module named ['\"]([\w.]+)", text)
@@ -359,10 +382,17 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 class SubprocessRunner:
     """Popen with merged output read line by line (``\\r`` too: tqdm bars)."""
 
+    def __init__(self, paths: ImportPaths | None = None):
+        self.paths = paths
+
     def run(self, cmd, on_line, cancel, cwd=None) -> int:
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
+        if self.paths:
+            env["SINGER_ULTRASINGER_ROOT"] = str(self.paths.ultrasinger_root)
+            if _has_ffmpeg(self.paths.ffmpeg_bin):
+                env["PATH"] = str(self.paths.ffmpeg_bin) + os.pathsep + env.get("PATH", "")
         kwargs: dict = {}
         if os.name == "nt":
             kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
@@ -477,7 +507,7 @@ class _JobBase:
                  on_update: Callable[[Progress, str], None] | None = None,
                  on_log: Callable[[str], None] | None = None):
         self.paths = paths
-        self.runner = runner or SubprocessRunner()
+        self.runner = runner or SubprocessRunner(paths)
         self.on_update = on_update or (lambda p, msg: None)
         self.on_log = on_log or (lambda line: None)
         self.cancel_event = threading.Event()
@@ -609,17 +639,22 @@ class ImportJob(_JobBase):
         out = work / "us_out"
         out.mkdir(parents=True, exist_ok=True)
         model = QUALITIES[r.quality][0]
-        cmd = [str(p.ultrasinger_python), str(p.ultrasinger_root / "singer_import_runner.py"),
+        cmd = p.ultrasinger_command("singer_import_runner.py") + [
                "--cache-dir", str(cache_dir / "us_cache"), "--",
                "-i", str(inp), "-o", str(out), "--format_version", "0.3.0",
                "--demucs", model]
         if r.language:
             cmd += ["--language", r.language]
+        if p.bundled:
+            cmd += ["--whisper", "small" if r.quality == "fast" else "large-v2",
+                    "--whisper_batch_size", "4"]
         parser = UltraSingerLog()
         order = ["separate", "transcribe", "pitch"]
         self._set("separate", RUNNING, 0.0, STEP_TITLES["separate"])
 
         def on_line(line: str) -> None:
+            if line.startswith("Singer: первая загрузка пакетов NVIDIA"):
+                self._set("separate", RUNNING, 0.0, "Загрузка пакетов NVIDIA (около 3,5 ГБ)")
             ev = parser.feed(line)
             if ev is None:
                 return

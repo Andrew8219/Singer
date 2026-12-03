@@ -308,11 +308,16 @@ def test_missing_ffmpeg_fails_at_check(tmp_path, monkeypatch):
     assert runner.calls == []
 
 
-def test_project_ffmpeg_goes_on_path_when_none_is_installed(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+def test_project_ffmpeg_goes_on_child_path_without_mutating_singer(tmp_path, monkeypatch):
+    old_path = str(tmp_path / "system")
+    monkeypatch.setenv("PATH", old_path)
     job, _ = _job(tmp_path, FakeRunner())
-    job.run()
-    assert os.environ["PATH"].split(os.pathsep)[0] == str(job.paths.ffmpeg_bin)
+    assert im.ultrasinger_problem(job.paths) is None
+    messages = []
+    cmd = [sys.executable, "-c", "import os; print(os.environ['PATH'])"]
+    assert im.SubprocessRunner(job.paths).run(cmd, messages.append, threading.Event()) == 0
+    assert messages == [str(job.paths.ffmpeg_bin) + os.pathsep + old_path]
+    assert os.environ["PATH"] == old_path
 
 
 # ---- lyrics only ---------------------------------------------------------

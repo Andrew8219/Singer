@@ -1,8 +1,8 @@
 ; Windows installer for Singer (Inno Setup 6), 2026-09-28.
 ;
 ; Build dist\Singer first (tools\build_exe.py), then:
-;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 tools\singer.iss
-; Result: dist\Singer-<version>-setup.exe.  GitHub Actions does both steps
+;   ISCC.exe /DAppVersion=0.2.0 tools\singer.iss
+; Result: dist\Singer-<version>-windows-x64-setup.exe. GitHub Actions does both steps
 ; (.github/workflows/build.yml).
 ;
 ; Installs for the current user (no administrator prompt) into
@@ -11,7 +11,7 @@
 ; uninstall or an update never touches songs, takes or settings.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion must be supplied by the release build
 #endif
 
 [Setup]
@@ -24,14 +24,14 @@ DefaultGroupName=Singer
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=Singer-{#AppVersion}-setup
+OutputBaseFilename=Singer-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\singer\assets\singer.ico
 UninstallDisplayIcon={app}\Singer.exe
-Compression=lzma2/max
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"

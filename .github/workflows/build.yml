@@ -1,20 +1,13 @@
-# Build Singer for Windows and macOS (2026-09-28).
-#
-# Run by hand: Actions -> "Build Singer" -> Run workflow  (files appear as
-# the run's artifacts), or push a version tag:
-#     git tag v0.1.0 && git push origin v0.1.0
-# which also publishes a GitHub Release with the installer and the zips.
-# The version in the file names comes from pyproject.toml.
-
 name: Build Singer
 
 on:
   workflow_dispatch:
   push:
+    branches: ["release/v*"]
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   # Russian text in the build scripts' output (Windows runners default to cp1252)
@@ -23,48 +16,93 @@ env:
 
 jobs:
   windows:
-    runs-on: windows-latest
-    timeout-minutes: 30          # a hung step must not burn the month's minutes
+    runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          python-version: "3.12"
+          architecture: x64
       - name: Install
         run: |
           python -m pip install --upgrade pip
           # runtime needs only; the optional pitch backends (librosa,
           # onnxruntime...) are left out of the build anyway
-          python -m pip install "PySide6>=6.5.0" "sounddevice>=0.4.6" "soundfile>=0.12.1" "numpy>=1.24.0" "pyyaml>=6.0" pyinstaller
+          python -m pip install PySide6-Essentials==6.12.1 sounddevice==0.5.6 soundfile==0.14.0 numpy==2.5.5 pyyaml==6.0.4 pyinstaller==6.22.3 pytest==9.2.0
           python -m pip install -e . --no-deps
-      - name: Build Singer.exe
-        timeout-minutes: 10
+      - name: Importer regression tests
+        run: python -m pytest -q tests/test_importer.py tests/test_lyrics_chart.py
+      - name: Build Windows x64 Portable
         run: python tools/build_exe.py
-      - name: Smoke test (the packaged Python runs a tool)
-        # A windowed PyInstaller exe shows an error box and waits on a crash;
-        # on a runner nobody closes it -> hard time limit, output to a file.
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          timeout 90 dist/Singer/Singer.exe --run-tool dist/Singer/tools/lyrics_chart.py --help > smoke.txt 2>&1             || { echo "smoke test failed or timed out"; cat smoke.txt; exit 1; }
-          head -3 smoke.txt
-      - name: Installer (Inno Setup)
-        timeout-minutes: 10
+      - name: Build Windows x64 Setup
         shell: pwsh
         run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $inno = Join-Path $env:RUNNER_TEMP 'inno'
+          $installer = Join-Path $env:RUNNER_TEMP 'inno-setup.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') { throw 'Inno Setup checksum mismatch' }
+          $p = Start-Process $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$inno`"") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Inno Setup installer exited $($p.ExitCode)" }
           $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-          & $iscc "/DAppVersion=$v" tools\singer.iss
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") { throw 'Tag and project version differ' }
+          & (Join-Path $inno 'ISCC.exe') "/DAppVersion=$v" tools\singer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $staging = (Resolve-Path build/ultrasinger-site).Path
+          if ($staging -ne (Join-Path (Get-Location).Path 'build\ultrasinger-site')) { throw 'Unexpected staging path' }
+          Remove-Item -LiteralPath $staging -Recurse -Force
+      - name: Import from clean Windows Setup and Portable
+        shell: pwsh
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP 'singer-smoke'
+          $portable = Join-Path $smoke 'Портативная версия'
+          $installed = Join-Path $smoke 'Установка Singer'
+          New-Item -ItemType Directory -Path $smoke | Out-Null
+          $env:SINGER_SMOKE_WAV = Join-Path $smoke 'speech.wav'
+          $speech = @'
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Speech
+          $s = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+          $s.Rate = -2
+          $s.SetOutputToWaveFile($env:SINGER_SMOKE_WAV)
+          $s.Speak('I hear the music in the morning. I see the sunlight on the water. Together we will sing and dance. The world is full of hope today.')
+          $s.Dispose()
+          '@
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($speech))
+          powershell.exe -NoProfile -EncodedCommand $encoded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $audio = Join-Path $smoke 'song.mp3'
+          & dist/Singer/ffmpeg/bin/ffmpeg.exe -hide_banner -loglevel error -i $env:SINGER_SMOKE_WAV $audio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lyrics = Join-Path $smoke 'lyrics.txt'
+          @('I hear the music in the morning', 'I see the sunlight on the water', 'Together we will sing and dance', 'The world is full of hope today') | Set-Content -Encoding utf8 $lyrics
+          $zip = (Get-Item dist/Singer-*-windows-x64-portable.zip).FullName
+          python -m zipfile -e $zip $portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = (Get-Item dist/Singer-*-windows-x64-setup.exe).FullName
+          $env:HF_HOME = Join-Path $smoke 'huggingface'
+          $env:TORCH_HOME = Join-Path $smoke 'torch'
+          python tools/smoke_windows_import.py "$portable/Singer/Singer.exe" $audio "$smoke/portable-import" --lyrics $lyrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Get-ChildItem $env:HF_HOME/hub -Filter 'models--Systran--*') -or !(Get-ChildItem $env:TORCH_HOME/hub/checkpoints -Filter '*.th')) { throw 'First import did not download models' }
+          if ((Resolve-Path $portable).Path -ne $portable) { throw 'Unexpected Portable test path' }
+          Remove-Item -LiteralPath $portable -Recurse -Force
+          $p = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installed`"") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Singer Setup exited $($p.ExitCode)" }
+          $env:HF_HUB_OFFLINE = '1'
+          python tools/smoke_windows_import.py "$installed/Singer.exe" $audio "$smoke/setup-import" --lyrics $lyrics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: singer-windows
+          compression-level: 0
+          if-no-files-found: error
           path: |
-            dist/Singer-*-windows.zip
-            dist/Singer-*-setup.exe
+            dist/Singer-*-windows-x64-portable.zip
+            dist/Singer-*-windows-x64-setup.exe
 
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -93,17 +131,25 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: windows
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: singer-windows
           path: out
-          merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" out/* \
-            --repo "${GITHUB_REPOSITORY}" --title "Singer ${GITHUB_REF_NAME}" \
-            --notes "Windows: Singer-*-setup.exe (установщик) или zip. macOS: zip с Singer.app — при первом запуске правый клик → «Открыть» (приложение не подписано Apple)."
+          version="${GITHUB_REF_NAME#v}"
+          setup="out/Singer-${version}-windows-x64-setup.exe"
+          portable="out/Singer-${version}-windows-x64-portable.zip"
+          test -s "$setup" && test -s "$portable"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --repo "$GITHUB_REPOSITORY" --title "Singer ${GITHUB_REF_NAME}" \
+            --notes "Windows x64. Setup — установщик, Portable — ZIP с Singer.exe. В обоих пакетах есть Python 3.12, shared FFmpeg и UltraSinger. При первом импорте Singer автоматически скачивает модели и выбирает CPU или NVIDIA."
+          gh release upload "$GITHUB_REF_NAME" "$setup" "$portable" --repo "$GITHUB_REPOSITORY"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
